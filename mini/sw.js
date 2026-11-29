@@ -63,10 +63,32 @@ async function takePendingNav() {
   return p && p.url && Date.now() - p.at < NAV_TTL_MS ? p : null;
 }
 
+// What each tap found, for the page to report: a tap the page never hears leaves no other trace.
+// The last twenty, taken by whichever page asks next. Which query keys a window had, never values.
+const LOG_KEY = appUrl('__nav_log');
+
+async function logTap(entry) {
+  const cache = await caches.open(NAV_CACHE);
+  const hit = await cache.match(LOG_KEY);
+  const list = (hit && await hit.json().catch(() => null)) || [];
+  list.push(entry);
+  await cache.put(LOG_KEY, new Response(JSON.stringify(list.slice(-20))));
+}
+
+async function takeTapLog() {
+  const cache = await caches.open(NAV_CACHE);
+  const hit = await cache.match(LOG_KEY);
+  if (!hit) return [];
+  await cache.delete(LOG_KEY);
+  return (await hit.json().catch(() => null)) || [];
+}
+
 self.addEventListener('message', (event) => {
   if (event.data?.type !== 'pending_nav') return;
-  event.waitUntil(takePendingNav().then((p) => {
-    if (p && event.source) event.source.postMessage({ type: 'navigate', ...p, via: 'pending:' + p.via });
+  event.waitUntil(Promise.all([takePendingNav(), takeTapLog()]).then(([p, taps]) => {
+    if (!event.source) return;
+    if (taps.length) event.source.postMessage({ type: 'nav_log', taps });
+    if (p) event.source.postMessage({ type: 'navigate', ...p, via: 'pending:' + p.via });
   }));
 });
 
@@ -84,8 +106,18 @@ self.addEventListener('notificationclick', (event) => {
     });
     const via = (client ? 'focus' : 'open') + ':' + clients.length;
     await putPendingNav({ url, at, via }).catch(() => {});
-    if (!client) return self.clients.openWindow(url);
-    try { await client.focus(); } catch (e) { /* iOS may refuse; the page asks on coming forward */ }
+    const seen = clients.map((c) => {
+      const u = new URL(c.url);
+      return [c.frameType, c.visibilityState, c.focused ? 'focused' : '', u.pathname.split('/').pop(),
+              [...u.searchParams.keys()].join('&'), c === client ? 'picked' : ''].join(' ');
+    });
+    const tap = { at, via, pane: new URL(url).searchParams.get('pane') || '', clients: seen };
+    if (!client) {
+      await logTap(tap).catch(() => {});
+      return self.clients.openWindow(url);
+    }
+    try { await client.focus(); tap.focus = 'ok'; } catch (e) { tap.focus = 'refused'; /* the page asks on coming forward */ }
+    await logTap(tap).catch(() => {});
     client.postMessage({ type: 'navigate', url, at, via: 'message:' + via });
   }));
 });

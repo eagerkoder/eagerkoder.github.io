@@ -11,7 +11,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-11-29 14:16 52619f19">
+  <meta name="app-built" content="2026-11-29 14:33 983de325">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -42181,9 +42181,16 @@ function nlmSourceDelete(source) {
     // On navigator.serviceWorker and not on window: Client.postMessage() delivers to the
     // ServiceWorkerContainer, which is a different EventTarget. A window listener hears iframes
     // and other windows — everything except the one sender this is for.
-    if ('serviceWorker' in navigator && !window.STORAGE_NS && !window.MACHINE_ID) {
+    //
+    // The top page only: the General's panel frames this same page with no namespace, and a frame
+    // that asked too could take the tap and open it in a room nobody is looking at.
+    if ('serviceWorker' in navigator && !window.STORAGE_NS && !window.MACHINE_ID && window.top === window) {
       let navSeenAt = 0;
       navigator.serviceWorker.addEventListener('message', (event) => {
+        if (event.data?.type === 'nav_log') {
+          for (const {at, ...tap} of event.data.taps || []) noteNav('sw', {...tap, tap_at: at});
+          return;
+        }
         if (event.data?.type !== 'navigate') return;
         try {
           const url = new URL(event.data.url, location.href);
