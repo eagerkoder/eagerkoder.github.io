@@ -71,7 +71,7 @@
   <meta name="theme-color" content="#1a1b26">
   <!-- Stamped by scripts/build.py, exactly as the other two pages' are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-11-27 19:18 f49538b1">
+  <meta name="app-built" content="2026-12-02 17:50 f5a54c1b">
   <!-- Settings' background tint, before first paint; src/app_tint.css draws it. -->
   <script>
     try {
@@ -7153,13 +7153,29 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
     // the closing line of each turn is a transcript of the conclusions with the reasoning cut out.
     // Tool blocks are still not messages: `blockSpan` returns null for a block with a result glyph
     // under it, which is the same rule the summary uses.
+    // claude does not keep the head of a message taller than its pane: a long answer reaches the
+    // scrollback without its `⏺` line, hanging under the tool call before it. Prose at the message
+    // indent (two columns) past a blank line is that message; a call's output sits past `⎿`, and
+    // the fold summaries end in `(ctrl+o to expand)`. Port of `_headless_message` in pane_summary.py.
+    function headlessMessage(rows, g, start) {
+      let gap = false;
+      for (let j = start + 1; j < rows.length; j++) {
+        const row = rows[j] || '';
+        if (endsBlock(row, g, rows, j)) return null;
+        if (!row.trim()) gap = true;
+        else if (gap && /^  [^\s⎿]/.test(row) && !/\(ctrl\+\w to expand\)\s*$/.test(row))
+          return blockSpan(rows, g, j);
+      }
+      return null;
+    }
+
     function messageBlocks(rows, agent) {
       const g = profileFor(agent), out = [];
       if (!g || !rows) return out;
       rows = transcriptRows(rows, g);
       for (let i = 0; i < rows.length; i++) {
         if (!startsBlock(rows, g, i)) continue;
-        const at = blockSpan(rows, g, i);
+        const at = blockSpan(rows, g, i) || (agent === 'claude' && headlessMessage(rows, g, i));
         // Past the end of the block, not past its first line: a block's own body must not be
         // scanned for starts, or an indented harness opens a second block inside the first.
         if (at) { out.push(at); i = at[1]; }
