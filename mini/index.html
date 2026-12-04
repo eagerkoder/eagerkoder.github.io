@@ -11,7 +11,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-04 10:36 d1d7b6cb">
+  <meta name="app-built" content="2026-12-04 15:22 744e4147">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -2874,6 +2874,11 @@ dialog#machSwitch::backdrop { background: rgb(0 0 0 / 0.45); }
 .mach-box-host { font-size: 0.75rem; color: var(--muted); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mach-box kbd { position: absolute; top: 10px; right: 10px; font-size: 0.7rem; color: var(--muted); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; }
 .mach-box-now { margin-top: auto; font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--blue); }
+.mach-box-tun { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 0.72rem; color: var(--muted); padding-right: 30px; }
+.mach-tun::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; vertical-align: 1px; }
+.mach-tun.up::before { background: var(--green, #2e9d4f); }
+.mach-tun.down { color: var(--red, #cf1130); }
+.mach-tun.down::before { background: var(--red, #cf1130); }
 .mach-box-add { border-style: dashed; color: var(--muted); }
 .mach-box-add .mach-box-name { color: var(--muted); }
 
@@ -19473,6 +19478,7 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
         (m.current ? ' aria-current="true"' : '') + '>' +
         machTagHtml(m.name || m.host || 'new machine', m.host) +
         `<span class="mach-box-host">${escapeHtml(m.host || 'no address yet')}</span>` +
+        (m.current ? machTunnelsHtml(m.host) : '') +
         (i < 9 ? `<kbd>${i + 1}</kbd>` : '') + (m.current ? '<span class="mach-box-now">current</span>' : '') +
         '</button>' +
         `<button type="button" class="mach-edit" data-mach-edit="${escapeHtml(m.id)}"` +
@@ -19481,6 +19487,17 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
         '<span class="mach-box-name">+ Add machine</span><span class="mach-box-host">a relay URL and token</span></button></div>';
       machDrawForm(dlg, list);
       if (focus) dlg.querySelector(focus)?.focus();
+    }
+
+    // This machine's tunnels as the relay's tunnel guard last found them (`tunnel_live`), on the
+    // current box when the page reached its relay on this computer: through a tunnel, the page
+    // being connected already says that tunnel answers.
+    function machTunnelsHtml(host) {
+      const live = window.TUNNEL_LIVE;
+      if (!live || !/^(localhost|127\.0\.0\.1|\[::1\])(:|$)/.test(host || '')) return '';
+      return '<span class="mach-box-tun">' + Object.keys(live).sort().map(p =>
+        `<span class="mach-tun ${live[p] ? 'up' : 'down'}">${escapeHtml(p)} ${live[p] ? 'live' : 'down'}</span>`).join('') +
+        '</span>';
     }
 
     function machDrawForm(dlg, list) {
@@ -21008,6 +21025,10 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
       }
       else if (msg.type === 'tunnel') {
         followTunnel(msg);
+      }
+      else if (msg.type === 'tunnel_live') {
+        window.TUNNEL_LIVE = msg.live || null;
+        if (typeof machRender === 'function') machRender();
       }
       else if (msg.type === 'command_result'
                && (msg.command === 'create_project' || msg.command === 'add_project')) {
@@ -32788,7 +32809,7 @@ function convWebModeOf(conv) {
     // it is sent rather than when the agent finishes answering it — and so that the turn-end read
     // knows the prompt is already recorded without comparing a word of it.
     function convRecordSend(paneId, text, note, now) {
-      const a = paneId ? paneOf(paneId) : null;
+      const a = typeof paneId === 'string' ? paneOf(paneId) : paneId;
       if (!a || !profileFor(a.agent) || !text) return;
       const key = convMemberKey(a);
       if (!convReferenced().has(key)) return;
@@ -57736,16 +57757,17 @@ function studioCardHtml() {
     // open — which is why this takes the pane rather than reading `activePane`.
     // `via` is for a send this app composed on the reader's behalf — see noteSent. Left off, the
     // send is classified the way every typed one is.
-    function sendTextTo(paneId, text, via) {
+    function sendTextTo(pane, text, via) {
+      const paneId = typeof pane === 'string' ? pane : pane.pane_id;
       // Every composer lands here, which is why the arbitration guard is here and not in each of
       // them. It arms rather than refuses — see arbGuardSend.
       if (typeof arbGuardSend === 'function' && !arbGuardSend(paneId)) return false;
-      if (!submitText(paneId, text)) return false;
+      if (!submitText(pane, text)) return false;
       // Recorded once the wire has taken it: a transcript that cannot tell a transfer from typing
       // claims the user said what another agent said, and one that records a send the socket
       // dropped claims they said it at all. The whole text, not a chunk of it — what was sent is
       // one message, however many the wire took.
-      noteSent(text, paneId, via);
+      noteSent(text, pane, via);
       lastSentText[paneId] = text;
       // The mobile composer's Resend button. Guarded because the desktop page has no such button
       // and never loads the file that draws it.
