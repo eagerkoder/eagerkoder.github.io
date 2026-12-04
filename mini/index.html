@@ -11,7 +11,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-04 15:22 744e4147">
+  <meta name="app-built" content="2026-12-04 15:50 61ed3f71">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -2879,6 +2879,14 @@ dialog#machSwitch::backdrop { background: rgb(0 0 0 / 0.45); }
 .mach-tun.up::before { background: var(--green, #2e9d4f); }
 .mach-tun.down { color: var(--red, #cf1130); }
 .mach-tun.down::before { background: var(--red, #cf1130); }
+.mach-tun:not(.up):not(.down)::before { background: var(--muted); }
+.mach-tunnels { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
+.mach-tunnels-title { font-size: 0.75rem; color: var(--muted); font-weight: 600; }
+.mach-tunnel-row { display: grid; grid-template-columns: 9.5em minmax(0, 1fr) auto; align-items: center; gap: 8px; font-size: 0.75rem; }
+.mach-tunnel-row .mach-tun { white-space: nowrap; }
+.mach-tunnel-addr { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: all; color: var(--text); }
+.mach-tunnel-copy { border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text); font: inherit; padding: 2px 8px; min-height: 26px; cursor: pointer; }
+.mach-tunnel-copy:focus-visible { outline: 2px solid var(--blue); }
 .mach-box-add { border-style: dashed; color: var(--muted); }
 .mach-box-add .mach-box-name { color: var(--muted); }
 
@@ -2960,7 +2968,9 @@ dialog#machSwitch::backdrop { background: rgb(0 0 0 / 0.45); }
   gap: 4px 14px;
   font-size: 0.7rem;
   color: var(--muted);
+  align-items: center;
 }
+.notify-channels .notify-btn { margin-left: auto; }
 .notify-head {
   margin: 12px 0 2px;
   font-size: 0.65rem;
@@ -19485,6 +19495,8 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
         ` aria-label="Edit ${escapeHtml(m.label)}" title="Edit">✎</button></div>`).join('') +
         '<div class="mach-cell"><button type="button" class="mach-box mach-box-add" data-mach-new>' +
         '<span class="mach-box-name">+ Add machine</span><span class="mach-box-host">a relay URL and token</span></button></div>';
+      const cur = list.find(m => m.current);
+      dlg.querySelector('.mach-tunnels-slot').innerHTML = machTunnelDetailsHtml(cur && cur.host);
       machDrawForm(dlg, list);
       if (focus) dlg.querySelector(focus)?.focus();
     }
@@ -19492,12 +19504,38 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
     // This machine's tunnels as the relay's tunnel guard last found them (`tunnel_live`), on the
     // current box when the page reached its relay on this computer: through a tunnel, the page
     // being connected already says that tunnel answers.
+    function machLocal(host) { return /^(localhost|127\.0\.0\.1|\[::1\])(:|$)/.test(host || ''); }
+
+    function machTunState(p) {
+      const live = window.TUNNEL_LIVE || {};
+      return p in live ? (live[p] ? ['up', 'live'] : ['down', 'down']) : ['', 'checking'];
+    }
+
     function machTunnelsHtml(host) {
       const live = window.TUNNEL_LIVE;
-      if (!live || !/^(localhost|127\.0\.0\.1|\[::1\])(:|$)/.test(host || '')) return '';
+      if (!live || !machLocal(host)) return '';
       return '<span class="mach-box-tun">' + Object.keys(live).sort().map(p =>
-        `<span class="mach-tun ${live[p] ? 'up' : 'down'}">${escapeHtml(p)} ${live[p] ? 'live' : 'down'}</span>`).join('') +
+        `<span class="mach-tun ${machTunState(p)[0]}">${escapeHtml(p)} ${machTunState(p)[1]}</span>`).join('') +
         '</span>';
+    }
+
+    // Under the boxes: each tunnel's address beside its state, to read or copy. The addresses come
+    // from the relay's `tunnel` map (net.js `tunnelInfo`), the state from `tunnel_live`.
+    function machTunnelDetailsHtml(host) {
+      if (!machLocal(host)) return '';
+      const addrs = (typeof tunnelInfo !== 'undefined' && tunnelInfo && tunnelInfo.tunnels) || {};
+      const names = [...new Set(Object.keys(window.TUNNEL_LIVE || {}).concat(Object.keys(addrs)))].sort();
+      if (!names.length) return '';
+      return '<section class="mach-tunnels" aria-labelledby="machTunnelsTitle">' +
+        '<strong id="machTunnelsTitle" class="mach-tunnels-title">This machine\'s tunnels</strong>' +
+        names.map(p => {
+          const [cls, word] = machTunState(p), addr = addrs[p] || '';
+          return '<div class="mach-tunnel-row">' +
+            `<span class="mach-tun ${cls}">${escapeHtml(p)} ${word}</span>` +
+            `<code class="mach-tunnel-addr">${escapeHtml(addr || 'no address')}</code>` +
+            (addr ? `<button type="button" class="mach-tunnel-copy" data-mach-copy="${escapeHtml(addr)}"` +
+              ` aria-label="Copy the ${escapeHtml(p)} address">Copy</button>` : '') + '</div>';
+        }).join('') + '</section>';
     }
 
     function machDrawForm(dlg, list) {
@@ -19585,10 +19623,20 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
         dlg.innerHTML = '<div class="mach-switch-head"><strong id="machSwitchTitle">Switch machine</strong>' +
           '<span class="mach-switch-hint">1–9 or ← → ⏎ · Esc</span>' +
           '<button type="button" class="mach-close" aria-label="Close machine switcher">×</button></div><div class="mach-boxes"></div>' +
-          '<div class="mach-form-slot"></div>';
+          '<div class="mach-tunnels-slot"></div><div class="mach-form-slot"></div>';
         dlg.querySelector('.mach-close').addEventListener('click', () => dlg.close());
         dlg.addEventListener('click', e => {
           if (e.target === dlg) { dlg.close(); return; }
+          const copy = e.target.closest('[data-mach-copy]');
+          if (copy) {
+            // No clipboard on a page served over plain http from a LAN address: select the text.
+            const addr = copy.dataset.machCopy;
+            const done = () => typeof showToast === 'function' && showToast('Address copied', 'ok');
+            const select = () => getSelection().selectAllChildren(copy.previousElementSibling);
+            if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(addr).then(done, select);
+            else select();
+            return;
+          }
           const t = e.target.closest('[data-mach-edit],[data-mach-new],[data-mach-cancel]');
           if (!t) return;
           machEditing = t.hasAttribute('data-mach-cancel') ? null
@@ -21025,6 +21073,7 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
       }
       else if (msg.type === 'tunnel') {
         followTunnel(msg);
+        if (typeof machRender === 'function') machRender();
       }
       else if (msg.type === 'tunnel_live') {
         window.TUNNEL_LIVE = msg.live || null;
@@ -59576,7 +59625,12 @@ function pvMount(root, io = PV_HTTP) {
 
     function notifyReceive(msg) {
       NOTIFY.error = msg.ok === false ? (msg.error || 'The relay refused the change.') : '';
-      if (msg.tested) {
+      if (msg.tested === 'channels') {
+        NOTIFY.note = (msg.push > 0 ? `Push reached ${msg.push} device${msg.push === 1 ? '' : 's'}.`
+          : 'Push reached no device.') + ' ' +
+          (msg.discord === true ? 'Discord post sent.' : msg.discord === false ? 'Discord post failed.'
+            : 'No Discord webhook configured.');
+      } else if (msg.tested) {
         NOTIFY.note = msg.sent ? 'Test sent.'
           : 'Test reached nothing: no device took the push, and Discord is off or not configured.';
       }
@@ -59701,12 +59755,20 @@ function pvMount(root, io = PV_HTTP) {
       const text = notifyEl('input', {type: 'checkbox', checked: v.fallback.text,
                                       disabled: !v.channels.discord || !v.fallback.discord});
       text.addEventListener('change', () => notifyPut({fallback: {text: text.checked}}));
+      const testAll = notifyEl('button', {type: 'button', className: 'notify-btn',
+                                          textContent: 'Test push and Discord'});
+      testAll.addEventListener('click', () => {
+        NOTIFY.note = 'Sending…';
+        notifyRenderStatus();
+        notifySend({test: 'channels'});
+      });
       root.replaceChildren(
         notifyEl('div', {className: 'notify-channels'},
           notifyEl('span', {className: v.channels.push ? 'notify-ready' : '',
                             textContent: v.channels.push ? '● Push ready' : '○ No push device'}),
           notifyEl('span', {className: v.channels.discord ? 'notify-ready' : '',
-                            textContent: v.channels.discord ? '● Discord webhook' : '○ No Discord webhook'})),
+                            textContent: v.channels.discord ? '● Discord webhook' : '○ No Discord webhook'}),
+          testAll),
         ...groups.map(g => notifyEl('div', {className: 'notify-group'},
           notifyEl('div', {className: 'notify-head', textContent: g.name}),
           ...g.events.map(notifyRow))),
