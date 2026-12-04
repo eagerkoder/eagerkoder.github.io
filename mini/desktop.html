@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#1a1d22">
   <!-- Stamped by scripts/build.py, exactly as index.html's are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-02 17:50 f5a54c1b">
+  <meta name="app-built" content="2026-12-04 10:33 543b653c">
   <script>
     // A storage namespace for this page, from `?ns=<name>`: another machine's room opened here
     // through this relay (`remote_rooms.js`) is this same app at this same origin, talking to that
@@ -3007,6 +3007,32 @@
        sheet reads as a window onto the shell rather than a form with a terminal in it. */
     .desk-sheet.term { width: min(160ch, 94vw); height: 80vh; max-height: none; }
     .desk-sheet.term .desk-sheet-head { gap: 8px; padding: 6px 10px 6px 12px; }
+    /* The pane quick view (desktop_quick_view.js): the terminal's sheet as a native modal dialog. */
+    dialog.qv { padding: 0; color: var(--text); font-family: -apple-system, BlinkMacSystemFont,
+      'Segoe UI', system-ui, sans-serif; font-size: 14px; line-height: 1.5; }
+    dialog.qv[open] { display: flex; }
+    dialog.qv:not([open]) { display: none; }
+    dialog.qv::backdrop { background: color-mix(in srgb, #000 55%, transparent); backdrop-filter: blur(2px); }
+    dialog.qv .desk-sheet-head { position: relative; }
+    .qv-title { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; max-width: calc(50% - 90px);
+      white-space: nowrap; overflow: hidden; }
+    .qv-title ~ .qv-hint { margin-left: auto; }
+    /* The Project of the agent shown, at the centre of the head whatever the sides hold. */
+    .qv-project { position: absolute; left: 50%; transform: translateX(-50%); max-width: 22%;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono);
+      font-size: 0.75rem; padding: 1px 10px; border-radius: 999px; color: var(--text);
+      background: var(--surface); border: 1px solid var(--border); }
+    .qv-project:empty { display: none; }
+    .qv-projects { display: grid; gap: 4px; max-height: 40vh; overflow: auto; padding-top: 6px;
+      border-top: 1px solid var(--border); }
+    .qv-projects[hidden] { display: none; }
+    .qv-projects .qv-count { color: var(--muted); margin-left: auto; font-size: 0.72rem; }
+    .qv-title strong { font-size: 0.85rem; overflow: hidden; text-overflow: ellipsis; }
+    .qv-meta, .qv-hint { color: var(--muted); font-size: 0.75rem; flex: none; }
+    .qv-body { flex: 1; min-height: 0; overflow: auto; padding: 6px 10px; background: var(--term-bg); }
+    .qv-body .desk-term { font-size: var(--qv-size, 13px); }
+    .qv-input { flex: none; margin: 0; border: 0; border-top: 1px solid var(--border); resize: none;
+      padding: 10px 12px; background: var(--bg); color: var(--text); font: 13px/1.4 var(--mono); outline: none; }
     .lterm-tabs { display: flex; gap: 4px; flex: 1; min-width: 0; overflow-x: auto;
       scrollbar-width: none; }
     .lterm-tab { display: flex; align-items: center; flex: none; border-radius: 6px;
@@ -10141,6 +10167,31 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
     template update stays a mechanical diff rather than a rename of 490 lines of CSS.
   -->
   <div class="desk" id="desk">
+    <!-- The pane quick view (desktop_quick_view.js): Alt+` shows the next agent's pane, Alt+Shift+`
+         the one before, with a composer under it; Esc hides. Inside .desk for the --term-* colours. -->
+    <dialog id="deskQuickView" class="desk-sheet term qv" aria-label="Pane quick view">
+      <div class="desk-sheet-head">
+        <div class="qv-title" id="qvTitle"></div>
+        <span class="qv-project" id="qvProject"></span>
+        <span class="qv-hint">⌥` next · ⌥⇧` back · Esc</span>
+        <div class="lterm-size" role="group" aria-label="Text size">
+          <button type="button" id="qvSmaller" aria-label="Smaller text">A−</button>
+          <button type="button" id="qvBigger" aria-label="Larger text">A+</button>
+        </div>
+        <details class="lterm-set" id="qvSet">
+          <summary aria-label="Quick view settings" title="Quick view settings"><svg class="gear-ico" aria-hidden="true" focusable="false"><use href="#icoGear" /></svg></summary>
+          <div class="lterm-set-panel">
+            <label><input type="checkbox" id="qvOthers"> Other Projects' agents too</label>
+            <p>Off, ⌥` walks the agents of the room in front. On, it walks the agents of the
+              Projects ticked below as well. Working and blocked agents come first either way.</p>
+            <div class="qv-projects" id="qvProjects" hidden></div>
+          </div>
+        </details>
+        <button type="button" class="desk-sheet-x" id="qvHide" aria-label="Hide the quick view" title="Hide (Esc)">✕</button>
+      </div>
+      <div class="qv-body" id="qvBody"></div>
+      <textarea id="qvInput" class="qv-input" rows="2" spellcheck="false" aria-label="Message the agent shown"></textarea>
+    </dialog>
     <aside class="mock-sidebar">
       <!-- The launcher, above both lists. The mobile page puts its tiles above the sections for a
            reason that holds here too: a launcher under a list of what is already running is a
@@ -21838,6 +21889,8 @@ convApplyTint();
         // The page draws it, or nobody does. A read that reaches no surface is still worth
         // recording: recordPane ignores any pane no conversation names, so a stray read is
         // harmless, and a turn read for the record must not depend on somebody looking at it.
+        // The desktop's quick view (Alt+`) reads panes no column may hold.
+        if (typeof qvTake === 'function') qvTake(msg);
         const drawn = typeof paintPaneContent === 'function' && paintPaneContent(msg);
         if (!drawn) {
           const pane = msg.aid ? agents.find(a => a.aid === msg.aid) : paneOf(msg.pane_id);
@@ -43531,6 +43584,7 @@ convApplyTint();
       ['⌘⌥T', 'Open a terminal'],
       ['⌘⇧K', 'Switch machine — the relays this browser keeps a config for'],
       ['⌥U', 'Usage — accounts, room and the next switch'],
+      ['⌥`  ⌥⇧`', 'Quick view: the next / previous agent pane of the room in front (gear: other Projects too), working ones first, with a composer; Esc hides'],
       ['Esc', 'Close the sheet in front, else leave the composer'],
       ['↑ ↓', 'In this palette: walk the list (also Ctrl+P / Ctrl+N, and Tab)'],
       ['Home End', 'In this palette: the first and last row (PgUp / PgDn move eight)'],
@@ -44466,6 +44520,276 @@ convApplyTint();
     }
 
     ltermBind();
+
+  </script>
+  <script>
+    // --- the pane quick view (Alt+`) ---
+    //
+    // Alt+` shows one agent's pane in a dialog over the columns, with a composer under it that has
+    // the focus. Each further Alt+` goes to the next agent and Alt+Shift+` to the one before;
+    // Escape hides it. The agents walked are the room in front's, and, with the gear's "Other
+    // Projects" on, those of the Projects ticked there too; with none live, every agent. Like a
+    // window switcher, the order is fixed when the dialog opens: working and blocked agents first,
+    // then the rest, the room's before the others' in each. Fixing it means a press always lands
+    // where the last press said it would, even when an agent's state changes in between.
+    //
+    // A native <dialog> shown modal: the browser makes the page behind it inert, and Escape
+    // closes it. It sits inside `.desk` so the terminal colours (--term-*) reach it. The pane text
+    // is read the way a column reads it (`read_pane`, about once a second while shown), and is drawn
+    // with the columns' own deskTermHtml. Sends go through send.js's sendTextTo, like every composer.
+
+    let qvList = [];
+    let qvAt = 0;
+    let qvTimer = null;
+    let qvText = '';
+    const qvDrafts = new Map();
+    // The field the chord left the focus in, and what it held, for the dead key below.
+    let qvDead = null;
+
+    // This viewer's settings, kept in this browser: the text size A− and A+ step (the live
+    // terminal's default and bounds), whether other Projects' agents are walked, and the Projects
+    // left out of that. Left out rather than let in, so a Project new since is in.
+    const QV_PREFS_KEY = 'herdr_qv_prefs';
+
+    function qvPrefs() {
+      let p = null;
+      try { p = JSON.parse(localStorage.getItem(QV_PREFS_KEY)); } catch (e) { /* none yet */ }
+      p = p && typeof p === 'object' ? p : {};
+      const size = Number.isInteger(p.size) ? Math.min(LTERM_SIZE_MAX, Math.max(LTERM_SIZE_MIN, p.size)) : LTERM_SIZE;
+      return {size, others: p.others === true, off: Array.isArray(p.off) ? p.off.map(String) : []};
+    }
+
+    function qvSavePrefs(prefs) {
+      try { localStorage.setItem(QV_PREFS_KEY, JSON.stringify(prefs)); } catch (e) { /* kept for this page only */ }
+    }
+
+    function qvBox() { return document.getElementById('deskQuickView'); }
+    function qvShown() { const box = qvBox(); return !!box && box.open; }
+    function qvKey(a) { return a.aid || a.pane_id; }
+    function qvPane() { return agents.find(a => qvKey(a) === qvList[qvAt]) || null; }
+    function qvProjectOf(a) { return a.project_id || a.project || ''; }
+
+    function qvProjectName(id) {
+      if (!id) return 'No Project';
+      const p = (typeof projects !== 'undefined' ? projects : []).find(x => x.id === id);
+      return (p && (p.label || p.id)) || id;
+    }
+
+    // The live agents of the room in front, by the aid its members are kept under.
+    function qvRoomKeys() {
+      const id = typeof deskSelectedConv !== 'undefined' ? deskSelectedConv : null;
+      const conv = id && typeof readConvIndex === 'function' ? readConvIndex().find(c => c.id === id) : null;
+      return new Set(((conv && conv.members) || []).map(m => m.aid).filter(Boolean));
+    }
+
+    function qvOrder() {
+      const room = qvRoomKeys();
+      const prefs = qvPrefs();
+      const inRoom = a => !!a.aid && room.has(a.aid);
+      let pool = agents.filter(inRoom);
+      if (prefs.others) pool = pool.concat(agents.filter(a => !inRoom(a) && !prefs.off.includes(qvProjectOf(a))));
+      if (!pool.length) pool = agents.slice();
+      const active = a => a.status === 'working' || a.status === 'blocked';
+      return [...pool.filter(active), ...pool.filter(a => !active(a))].map(qvKey);
+    }
+
+    function qvRead() {
+      const pane = qvPane();
+      if (!pane || !ws || ws.readyState !== 1) return;
+      ws.send(JSON.stringify(Object.assign(
+        {type: 'read_pane', lines: 200, source: 'recent-unwrapped', have: paneHave(pane)}, paneAddr(pane))));
+    }
+
+    // net.js hands every pane_content here before the columns get it.
+    function qvTake(msg) {
+      const pane = qvShown() && qvPane();
+      if (!pane) return;
+      if (msg.aid ? msg.aid !== pane.aid : msg.pane_id !== pane.pane_id) return;
+      qvText = msg.content || '(empty)';
+      if (typeof paneCachePut === 'function') paneCachePut(pane, qvText);
+      qvPaint();
+    }
+
+    function qvPaint() {
+      const pane = qvPane();
+      const head = document.getElementById('qvTitle');
+      const body = document.getElementById('qvBody');
+      if (!pane) {
+        head.textContent = 'This agent has ended';
+        document.getElementById('qvProject').textContent = '';
+        body.innerHTML = '';
+        return;
+      }
+      head.innerHTML = `<span class="mock-dot${pane.status === 'working' ? ' pulse' : ''}"`
+        + ` style="background:${statusColor(pane)}" aria-hidden="true"></span>`
+        + `<strong>${escapeHtml(paneLabel(pane))}</strong>`
+        + `<span class="qv-meta">${escapeHtml(pane.status || '')} · ${qvAt + 1}/${qvList.length}</span>`;
+      const pid = qvProjectOf(pane);
+      document.getElementById('qvProject').textContent = pid ? '@' + qvProjectName(pid) : '';
+      // Follow the output only when the reader is already at the bottom, as a column does.
+      const atBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 24;
+      body.innerHTML = deskTermHtml(pane, qvText);
+      if (atBottom) body.scrollTop = body.scrollHeight;
+    }
+
+    function qvSaveDraft() {
+      const key = qvList[qvAt];
+      if (key) qvDrafts.set(key, document.getElementById('qvInput').value);
+    }
+
+    function qvShowAt(i) {
+      const input = document.getElementById('qvInput');
+      qvAt = (i + qvList.length) % qvList.length;
+      const pane = qvPane();
+      qvText = pane && typeof paneCacheGet === 'function' ? paneCacheGet(pane) : '';
+      input.value = qvDrafts.get(qvList[qvAt]) || '';
+      input.placeholder = pane ? `Message ${paneLabel(pane)}…  ⌘/Ctrl+Enter sends` : '';
+      const body = document.getElementById('qvBody');
+      body.innerHTML = '';
+      qvPaint();
+      body.scrollTop = body.scrollHeight;
+      qvRead();
+      input.focus();
+    }
+
+    function qvStep(dir) {
+      const box = qvBox();
+      if (!box) return;
+      if (!qvShown()) {
+        qvList = qvOrder();
+        if (!qvList.length) { showToast('No agents to show.'); return; }
+        if (typeof ltermShown === 'function' && ltermShown()) ltermHide();
+        if (typeof deskOverlayOn !== 'undefined' && deskOverlayOn) deskCloseOverlay();
+        if (typeof deskCmdIsOpen === 'function' && deskCmdIsOpen()) deskCmdClose();
+        qvAt = 0;
+        qvRenderSet();
+        box.showModal();
+        qvTimer = setInterval(qvRead, 1000);
+        qvShowAt(dir > 0 ? 0 : -1);
+        return;
+      }
+      qvSaveDraft();
+      qvShowAt(qvAt + dir);
+    }
+
+    // The gear's settings changed under an open dialog: walk the new list, from the agent shown
+    // when it is still in it.
+    function qvReorder() {
+      if (!qvShown()) return;
+      const key = qvList[qvAt];
+      qvSaveDraft();
+      qvList = qvOrder();
+      if (!qvList.length) { qvBox().close(); return; }
+      const at = qvList.indexOf(key);
+      qvShowAt(at < 0 ? 0 : at);
+    }
+
+    // Every Project with a live agent, ticked unless left out. Drawn on each open and change.
+    function qvRenderSet() {
+      const prefs = qvPrefs();
+      document.getElementById('qvOthers').checked = prefs.others;
+      const box = document.getElementById('qvProjects');
+      box.hidden = !prefs.others;
+      const counts = new Map();
+      for (const a of agents) counts.set(qvProjectOf(a), (counts.get(qvProjectOf(a)) || 0) + 1);
+      const ids = [...counts.keys()].sort((a, b) => qvProjectName(a).localeCompare(qvProjectName(b)));
+      box.innerHTML = ids.map(id => `<label><input type="checkbox" data-qv-project="${escapeHtml(id)}"`
+        + `${prefs.off.includes(id) ? '' : ' checked'}> @${escapeHtml(qvProjectName(id))}`
+        + `<span class="qv-count">${counts.get(id)}</span></label>`).join('');
+    }
+
+    function qvSetSize(size) {
+      size = Math.min(LTERM_SIZE_MAX, Math.max(LTERM_SIZE_MIN, size));
+      qvSavePrefs({...qvPrefs(), size});
+      qvRenderSize();
+    }
+
+    function qvRenderSize() {
+      const size = qvPrefs().size;
+      document.getElementById('qvBody').style.setProperty('--qv-size', size + 'px');
+      const down = document.getElementById('qvSmaller');
+      const up = document.getElementById('qvBigger');
+      down.disabled = size <= LTERM_SIZE_MIN;
+      up.disabled = size >= LTERM_SIZE_MAX;
+      down.title = `Smaller text (${size}px)`;
+      up.title = `Larger text (${size}px)`;
+    }
+
+    function qvSend() {
+      const input = document.getElementById('qvInput');
+      const pane = qvPane();
+      const text = input.value.trim();
+      if (!pane || !text) return;
+      if (!sendTextTo(pane.pane_id, text)) return;
+      input.value = '';
+      qvDrafts.delete(qvList[qvAt]);
+      [400, 1200, 2500].forEach(ms => setTimeout(qvRead, ms));
+    }
+
+    function qvBind() {
+      const box = qvBox();
+      if (!box) return;
+      // Captured, so the chord works from any field and never reaches one. By code: a Mac's
+      // Alt+` is a dead key, and `e.key` is not a backquote there.
+      document.addEventListener('keydown', e => {
+        if (e.code !== 'Backquote' || !e.altKey || e.metaKey || e.ctrlKey) return;
+        e.preventDefault();
+        e.stopPropagation();
+        qvStep(e.shiftKey ? -1 : 1);
+        const el = document.activeElement;
+        qvDead = el && typeof el.value === 'string' ? {el, value: el.value, at: Date.now()} : null;
+      }, true);
+      // A Mac's Option+` is a dead key: past the keydown, the system starts a composition holding a
+      // ` that preventDefault does not stop, and the next letter would come out accented. Put the
+      // field back as the chord left it; the blur ends the composition.
+      document.addEventListener('input', e => {
+        const d = qvDead;
+        if (!d || e.target !== d.el || Date.now() - d.at > 1000) return;
+        if (!e.isComposing && e.inputType !== 'insertCompositionText') return;
+        if (!String(e.data || '').includes('`')) return;
+        qvDead = null;
+        d.el.blur();
+        d.el.value = d.value;
+        d.el.focus();
+        d.el.setSelectionRange(d.value.length, d.value.length);
+      }, true);
+      box.addEventListener('close', () => {
+        clearInterval(qvTimer);
+        qvTimer = null;
+        document.getElementById('qvSet').open = false;
+        qvSaveDraft();
+        if (typeof deskFocusComposer === 'function') deskFocusComposer();
+      });
+      // A press on the backdrop is a press on the dialog element itself.
+      box.addEventListener('pointerdown', e => { if (e.target === box) box.close(); });
+      document.getElementById('qvHide').addEventListener('click', () => box.close());
+      const set = document.getElementById('qvSet');
+      box.addEventListener('pointerdown', e => { if (set.open && !set.contains(e.target)) set.open = false; });
+      document.getElementById('qvOthers').addEventListener('change', e => {
+        qvSavePrefs({...qvPrefs(), others: e.target.checked});
+        qvRenderSet();
+        qvReorder();
+      });
+      document.getElementById('qvProjects').addEventListener('change', e => {
+        const id = e.target.dataset.qvProject;
+        if (id === undefined) return;
+        const off = qvPrefs().off.filter(x => x !== id);
+        if (!e.target.checked) off.push(id);
+        qvSavePrefs({...qvPrefs(), off});
+        qvReorder();
+      });
+      const input = document.getElementById('qvInput');
+      document.getElementById('qvSmaller').addEventListener('click', () => { qvSetSize(qvPrefs().size - 1); input.focus(); });
+      document.getElementById('qvBigger').addEventListener('click', () => { qvSetSize(qvPrefs().size + 1); input.focus(); });
+      qvRenderSize();
+      document.getElementById('qvInput').addEventListener('keydown', e => {
+        if (enterAction(e, {enterSends: false, shell: false}) !== 'send') return;
+        e.preventDefault();
+        qvSend();
+      });
+    }
+
+    qvBind();
 
   </script>
   <script>
