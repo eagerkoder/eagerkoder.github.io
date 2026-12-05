@@ -11,7 +11,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-04 16:41 49888610">
+  <meta name="app-built" content="2026-12-04 17:59 fed44667">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -3068,6 +3068,14 @@ dialog#machSwitch::backdrop { background: rgb(0 0 0 / 0.45); }
 .notify-actions { display: flex; gap: 6px; margin-top: 4px; }
 .notify-error { color: var(--red) !important; }
 .setting-group .notify-opt:has(input:disabled) { color: var(--muted); cursor: default; }
+
+/* passkey.js shares this group's buttons and hints. */
+.passkey-list { list-style: none; margin: 4px 0; padding: 0; }
+.passkey-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 0; font-size: 0.78rem; }
+.passkey-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.passkey-meta { color: var(--muted); }
+/* Beside Connect, and quieter than it: the token's button stays the group's primary. */
+.setting-group #passkeySignIn { margin-left: 6px; background: transparent; color: var(--text); border: 1px solid var(--border); }
 
   </style>
     <style>
@@ -13837,6 +13845,9 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
       <label for="relayToken" style="margin-top:8px">Token (optional)</label>
       <input id="relayToken" type="password" placeholder="shared secret" />
       <button onclick="saveAndConnect()">Connect</button>
+      <!-- passkey.js shows it where the page can use a passkey: https with a site name. -->
+      <button type="button" id="passkeySignIn" onclick="passkeySignIn()" hidden>Sign in with passkey</button>
+      <div class="hint" id="passkeyNote" role="status" hidden></div>
       <div class="hint">Run <code>./relay/start.sh</code> to get a URL. <a
           href="https://github.com/dcolinmorgan/herdr-remote/blob/main/QUICKSTART.md" style="color:var(--blue)">Setup
           guide →</a></div>
@@ -13875,6 +13886,11 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
       <div class="hint">Lock Screen alerts when an agent needs you or finishes, even with this
         closed. On iPhone: open this page in <b>Safari</b>, Share ▸ Add to Home Screen, then enable
         push from the installed app — iOS delivers push nowhere else.</div>
+    </div>
+
+    <div class="setting-group" id="passkeyGroup">
+      <label>Passkeys</label>
+      <div id="passkeyBody"></div>
     </div>
 
     <div class="setting-group" id="notifyGroup">
@@ -20442,6 +20458,9 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
     }
 
     function moveRelayTo(url, toast) {
+      const session = passkeySession();
+      if (session && session.url === wsBase && localStorage.getItem('herdr_relay_url') === wsBase)
+        localStorage.setItem('herdr_relay_session', JSON.stringify({...session, url}));
       localStorage.setItem('herdr_relay_url', url);
       const box = document.getElementById('relayUrl');
       if (box) box.value = url;
@@ -20572,6 +20591,23 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
       document.body.appendChild(bar);
     }
 
+    // The session net.js is using, when it is a passkey's: {url, token, exp}, or null.
+    function passkeySession() {
+      try {
+        const s = JSON.parse(localStorage.getItem('herdr_relay_session') || 'null');
+        return s && s.exp * 1000 > Date.now() ? s : null;
+      } catch (e) { return null; }
+    }
+
+    // The token this page shows the relay at `url`: the shared token when one is stored, else a live
+    // passkey session for that same address. Both go as the same subprotocol offer.
+    function relayToken(url) {
+      const token = localStorage.getItem('herdr_relay_token');
+      if (token) return token;
+      const s = passkeySession();
+      return s && s.url === (url || localStorage.getItem('herdr_relay_url')) ? s.token : '';
+    }
+
     // The token as a WebSocket subprotocol offer, never in the URL: a request line is what proxies
     // and tunnel edges log, and Sec-WebSocket-Protocol is the one header a page may set on a socket.
     // base64url without padding, because a subprotocol must be an HTTP token and a configured secret
@@ -20603,6 +20639,8 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
         document.getElementById('relayUrl').value = url;
         document.getElementById('relayToken').value = token;
       }
+      if (!token) token = relayToken(url);
+      if (typeof passkeyReset === 'function') passkeyReset(url);
       if (ws) ws.close();
       if (typeof pushStatusReceive === 'function') pushStatusReceive({});
       // start_options is a per-connection capability advertisement, never cached state.
@@ -20656,6 +20694,7 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
         stateSyncOpen(socket);
         if (typeof plannerSocketOpened === 'function') plannerSocketOpened();
         if (typeof notifyLoad === 'function') notifyLoad();
+        if (typeof passkeyLoad === 'function') passkeyLoad();
       };
       socket.onclose = () => {
         if (ws !== socket) return;
@@ -20735,6 +20774,9 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
                || msg.type === 'preview_tunnel' || msg.type === 'preview_register'
                || msg.type === 'preview_unregister') {
         if (typeof previewReceive === 'function') previewReceive(msg);
+      }
+      else if (msg.type === 'passkey') {
+        if (typeof passkeyReceive === 'function') passkeyReceive(msg);
       }
       else if (msg.type === 'notify_settings') {
         if (typeof notifyReceive === 'function') notifyReceive(msg);
@@ -21687,7 +21729,7 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
     // This page's relay, as net.js connects to it, and its token.
     function remoteOwnRelay() {
       let url = '', token = '';
-      try { url = localStorage.getItem('herdr_relay_url') || ''; token = localStorage.getItem('herdr_relay_token') || ''; }
+      try { url = localStorage.getItem('herdr_relay_url') || ''; token = relayToken(url); }
       catch (e) { /* storage blocked: this page's own address */ }
       return {url: url || (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host, token};
     }
@@ -22733,6 +22775,7 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
       if (document.getElementById('settingsView').style.display === 'block') { closePanel(); return; }
       openPanel('settingsView');
       if (typeof notifyLoad === 'function') notifyLoad();
+      if (typeof passkeyLoad === 'function') passkeyLoad();
       document.getElementById('settingsStatus').innerHTML = ws && ws.readyState === 1
         ? `<span style="color:var(--green)">● Connected</span> · ${agents.length} agents`
         : `<span style="color:var(--red)">● Disconnected</span>`;
@@ -59811,6 +59854,276 @@ function pvMount(root, io = PV_HTTP) {
         notifyEl('div', {id: 'notifyStatus', className: 'hint', role: 'status'}));
       notifyRenderStatus();
     }
+
+  </script>
+  <script>
+    // Passkeys (relay/passkeys.py): sign in to the relay with Face ID, Touch ID or a security key,
+    // beside the token, which stays. The relay answers a signed challenge with a session token
+    // (`herdr_relay_session`, for that one address), and net.js's relayToken() shows it the way it
+    // shows the token. A passkey belongs to this page's site, so it outlives a new tunnel address;
+    // each relay keeps its own.
+    //
+    // Safari lets a page ask for a passkey only from a tap, and a tap's grace does not outlast a
+    // round trip to the relay. So the challenge is fetched before the tap — when Settings opens,
+    // and when the relay address changes — and the tap asks the browser at once. Without one in
+    // hand, the tap fetches it and asks on arrival, which Chrome allows; Safari then wants a
+    // second tap, and the held challenge answers it.
+    const PASSKEY = {begin: null, keys: null, error: '', note: '', req: 0, wait: {}};
+    let pkHeld = null;
+
+    function passkeySupported() {
+      return !window.STORAGE_NS && !!(window.PublicKeyCredential && window.isSecureContext && navigator.credentials)
+        && !/^[\d.]+$|:/.test(location.hostname);
+    }
+
+    function pkB64(buf) {
+      let bin = '';
+      for (const b of new Uint8Array(buf)) bin += String.fromCharCode(b);
+      return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+
+    function pkBytes(s) {
+      return Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+    }
+
+    function pkDevice() {
+      const ua = navigator.userAgent;
+      return /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android'
+        : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : 'passkey';
+    }
+
+    // --- sign in, from the Connect card ---
+
+    function pkSignInUrl() {
+      const box = document.getElementById('relayUrl');
+      return cleanRelayUrl(box ? box.value : '') || localStorage.getItem('herdr_relay_url') || '';
+    }
+
+    function pkNote(text, bad) {
+      const el = document.getElementById('passkeyNote');
+      if (!el) return;
+      el.textContent = text;
+      el.hidden = !text;
+      el.classList.toggle('notify-error', !!bad);
+    }
+
+    // Opens `/passkey` on the relay at `url` and holds its challenge until the tap.
+    function passkeyPrepare(url) {
+      if (!passkeySupported() || !url) return null;
+      if (pkHeld && pkHeld.url === url && pkHeld.sock.readyState <= 1
+          && (!pkHeld.msg || Date.now() - pkHeld.at < 240000)) return pkHeld;
+      if (pkHeld) pkHeld.sock.close();
+      let address;
+      try {
+        const u = new URL(url);
+        u.pathname = '/passkey';
+        u.search = '';
+        address = u.href;
+      } catch (e) { return null; }
+      const held = {url, sock: new WebSocket(address), msg: null, go: false};
+      pkHeld = held;
+      held.sock.onmessage = e => {
+        let msg;
+        try { msg = JSON.parse(e.data); } catch (err) { return; }
+        if (msg.type === 'passkey_challenge') {
+          held.msg = msg;
+          held.at = Date.now();
+          if (held.go) pkAssert(held);
+        } else if (msg.type === 'passkey_session') {
+          pkSignedIn(held, msg);
+        }
+      };
+      held.sock.onerror = () => { if (pkHeld === held && held.go) pkNote('Could not reach the relay at that address.', true); };
+      held.sock.onclose = () => { if (pkHeld === held) pkHeld = null; };
+      return held;
+    }
+
+    function passkeySignIn() {
+      const url = pkSignInUrl();
+      if (!url) { pkNote('Enter the relay URL first.', true); return; }
+      const held = passkeyPrepare(url);
+      if (!held) { pkNote('This page cannot use a passkey.', true); return; }
+      pkNote('');
+      if (held.msg) pkAssert(held);
+      else held.go = true;
+    }
+
+    function pkAssert(held) {
+      if (held !== pkHeld || held.busy) return;
+      held.go = false;
+      const msg = held.msg;
+      if (!msg.ids || !msg.ids.length) {
+        pkNote('This relay has no passkey for this page yet. Connect with the token once, then add one under Settings ▸ Passkeys.', true);
+        return;
+      }
+      held.busy = true;
+      navigator.credentials.get({publicKey: {
+        challenge: pkBytes(msg.challenge), rpId: location.hostname, userVerification: 'required',
+        timeout: 60000, allowCredentials: msg.ids.map(id => ({type: 'public-key', id: pkBytes(id)})),
+      }}).then(cred => {
+        if (held !== pkHeld || pkSignInUrl() !== held.url) return;
+        if (held.sock.readyState !== 1) { pkNote('The relay stopped waiting. Tap again.', true); return; }
+        pkNote('Checking…');
+        held.sock.send(JSON.stringify({type: 'passkey_login', id: cred.id,
+          clientData: pkB64(cred.response.clientDataJSON), authData: pkB64(cred.response.authenticatorData),
+          signature: pkB64(cred.response.signature)}));
+      }).catch(e => {
+        held.busy = false;
+        if (held !== pkHeld) return;
+        pkNote(e && e.name === 'NotAllowedError' ? 'Cancelled, or the page needs another tap. Tap Sign in with passkey again.'
+          : 'The browser could not use a passkey: ' + (e && e.message || e), true);
+      });
+    }
+
+    function pkSignedIn(held, msg) {
+      held.sock.close();
+      if (held !== pkHeld || pkSignInUrl() !== held.url) return;
+      pkHeld = null;
+      if (!msg.ok) { pkNote('The relay refused: ' + (msg.error || 'unknown reason') + '.', true); return; }
+      localStorage.removeItem('herdr_relay_token');
+      document.getElementById('relayToken').value = '';
+      localStorage.setItem('herdr_relay_url', held.url);
+      localStorage.setItem('herdr_relay_session', JSON.stringify({url: held.url, token: msg.token, exp: msg.exp}));
+      const box = document.getElementById('relayUrl');
+      if (box) box.value = held.url;
+      pkNote('');
+      connect();
+      if (typeof toggleSettings === 'function') toggleSettings();
+    }
+
+    // --- the Settings group: this relay's passkeys ---
+
+    function passkeyAsk(extra) {
+      return new Promise((resolve, reject) => {
+        if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the relay.')); return; }
+        const req = 'pk' + (++PASSKEY.req);
+        PASSKEY.wait[req] = resolve;
+        ws.send(JSON.stringify({type: 'passkey', req, ...extra}));
+      });
+    }
+
+    // Settings' open hook and net.js's onopen. Connected, it lists this relay's passkeys and holds a
+    // registration challenge; not, it holds a sign-in challenge for the address in the box.
+    function passkeyLoad() {
+      pkRenderSignIn();
+      if (!passkeySupported()) { passkeyRender(); return; }
+      if (ws && ws.readyState === 1) {
+        passkeyAsk({op: 'begin'}).then(m => { PASSKEY.begin = {...m, at: Date.now()}; }).catch(() => {});
+      } else {
+        passkeyPrepare(pkSignInUrl());
+      }
+    }
+
+    function passkeyReceive(msg) {
+      const done = PASSKEY.wait[msg.req];
+      delete PASSKEY.wait[msg.req];
+      if (msg.keys) PASSKEY.keys = msg.keys;
+      PASSKEY.error = msg.ok === false ? msg.error || 'The relay refused.' : '';
+      if (done) done(msg);
+      passkeyRender();
+    }
+
+    function passkeyAdd() {
+      const begin = PASSKEY.begin;
+      PASSKEY.begin = null;
+      if (!begin || Date.now() - begin.at > 240000) {
+        PASSKEY.note = 'Getting ready…';
+        passkeyRender();
+        passkeyAsk({op: 'begin'}).then(m => { PASSKEY.begin = {...m, at: Date.now()}; pkCreate(PASSKEY.begin); })
+          .catch(e => { PASSKEY.error = e.message; passkeyRender(); });
+        return;
+      }
+      pkCreate(begin);
+    }
+
+    function pkCreate(begin) {
+      PASSKEY.begin = null;
+      if (!begin || !begin.ok || !begin.challenge) {
+        PASSKEY.error = begin && begin.error || 'The relay is not ready. Tap Add passkey again.';
+        passkeyRender();
+        return;
+      }
+      const socket = ws;
+      const who = 'herdr · ' + (begin.machine || location.hostname);
+      navigator.credentials.create({publicKey: {
+        challenge: pkBytes(begin.challenge), rp: {name: 'herdr'},
+        user: {id: crypto.getRandomValues(new Uint8Array(16)), name: who, displayName: who},
+        pubKeyCredParams: [-7, -8, -257].map(alg => ({type: 'public-key', alg})),
+        authenticatorSelection: {residentKey: 'required', userVerification: 'required'},
+        attestation: 'none', timeout: 60000,
+        excludeCredentials: (begin.exclude || []).map(id => ({type: 'public-key', id: pkBytes(id)})),
+      }}).then(cred => {
+        if (ws !== socket || socket.readyState !== 1) throw new Error('the relay connection changed; try again');
+        const key = cred.response.getPublicKey && cred.response.getPublicKey();
+        if (!key) throw new Error('this browser does not hand over the public key');
+        return passkeyAsk({op: 'register', id: cred.id, name: pkDevice(),
+          clientData: pkB64(cred.response.clientDataJSON), publicKey: pkB64(key),
+          alg: cred.response.getPublicKeyAlgorithm()});
+      }).then(m => {
+        PASSKEY.note = m.ok ? 'Passkey added. Sign in with it from Connect on any device it syncs to.' : '';
+        passkeyLoad();
+      }).catch(e => {
+        PASSKEY.note = '';
+        PASSKEY.error = e && e.name === 'NotAllowedError' ? 'Cancelled, or the page needs another tap. Tap Add passkey again.'
+          : e && e.name === 'InvalidStateError' ? 'This device already has a passkey for this relay.'
+          : 'Could not add a passkey: ' + (e && e.message || e);
+        passkeyRender();
+        passkeyLoad();
+      });
+    }
+
+    function passkeyRemove(id) {
+      PASSKEY.note = '';
+      passkeyAsk({op: 'remove', id}).catch(e => { PASSKEY.error = e.message; passkeyRender(); });
+    }
+
+    function pkRenderSignIn() {
+      const btn = document.getElementById('passkeySignIn');
+      if (btn) btn.hidden = !passkeySupported();
+    }
+
+    function passkeyRender() {
+      const esc = escapeHtml;
+      const body = document.getElementById('passkeyBody');
+      if (!body) return;
+      if (!passkeySupported()) {
+        body.innerHTML = '<div class="hint">Passkeys need this app on an https page with a site name, such as the GitHub Pages app. Not a LAN address. Framed remote rooms use the parent app’s sign-in.</div>';
+        return;
+      }
+      const s = passkeySession();
+      const using = s && s.url === localStorage.getItem('herdr_relay_url') && !localStorage.getItem('herdr_relay_token');
+      const rows = (PASSKEY.keys || []).map(k => {
+        let site = k.origin;
+        try { site = new URL(k.origin).host; } catch (e) { /* as stored */ }
+        const used = k.used ? 'used ' + new Date(k.used * 1000).toLocaleDateString() : 'never used';
+        return `<li class="passkey-row"><span>${esc(k.name)} <span class="passkey-meta">· ${esc(site)} · ${used}</span></span>
+          <button type="button" class="notify-btn" data-id="${esc(k.id)}" onclick="passkeyRemove(this.dataset.id)"
+            aria-label="Remove passkey ${esc(k.name)}">Remove</button></li>`;
+      }).join('');
+      const connected = ws && ws.readyState === 1;
+      body.innerHTML = `
+        <div class="hint">${using ? `Signed in with a passkey until ${esc(new Date(s.exp * 1000).toLocaleString())}.`
+          : 'Face ID, Touch ID or a security key, beside the token. Each relay keeps its own.'}</div>
+        ${rows ? `<ul class="passkey-list">${rows}</ul>` : connected && PASSKEY.keys ? '<div class="hint">No passkeys on this relay yet.</div>' : ''}
+        <div class="notify-actions">
+          <button type="button" class="notify-btn" onclick="passkeyAdd()" ${connected ? '' : 'disabled'}>Add passkey</button>
+        </div>
+        ${PASSKEY.error ? `<div class="hint notify-error" role="alert">${esc(PASSKEY.error)}</div>`
+          : PASSKEY.note ? `<div class="hint" role="status">${esc(PASSKEY.note)}</div>` : ''}`;
+    }
+
+    function passkeyReset(url) {
+      if (pkHeld && pkHeld.url !== url) { pkHeld.sock.close(); pkHeld = null; }
+      PASSKEY.begin = null;
+      PASSKEY.keys = null;
+      PASSKEY.wait = {};
+    }
+
+    const pkUrlBox = document.getElementById('relayUrl');
+    if (pkUrlBox) pkUrlBox.addEventListener('input', () => {
+      if (pkHeld && pkHeld.url !== pkSignInUrl()) { pkHeld.sock.close(); pkHeld = null; }
+    });
+    pkRenderSignIn();
 
   </script>
   <script>

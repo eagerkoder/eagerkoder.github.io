@@ -71,7 +71,7 @@
   <meta name="theme-color" content="#1a1b26">
   <!-- Stamped by scripts/build.py, exactly as the other two pages' are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-04 15:50 61ed3f71">
+  <meta name="app-built" content="2026-12-04 17:59 fed44667">
   <!-- Settings' background tint, before first paint; src/app_tint.css draws it. -->
   <script>
     try {
@@ -11826,6 +11826,9 @@ function convWebModeOf(conv) {
     }
 
     function moveRelayTo(url, toast) {
+      const session = passkeySession();
+      if (session && session.url === wsBase && localStorage.getItem('herdr_relay_url') === wsBase)
+        localStorage.setItem('herdr_relay_session', JSON.stringify({...session, url}));
       localStorage.setItem('herdr_relay_url', url);
       const box = document.getElementById('relayUrl');
       if (box) box.value = url;
@@ -11956,6 +11959,23 @@ function convWebModeOf(conv) {
       document.body.appendChild(bar);
     }
 
+    // The session net.js is using, when it is a passkey's: {url, token, exp}, or null.
+    function passkeySession() {
+      try {
+        const s = JSON.parse(localStorage.getItem('herdr_relay_session') || 'null');
+        return s && s.exp * 1000 > Date.now() ? s : null;
+      } catch (e) { return null; }
+    }
+
+    // The token this page shows the relay at `url`: the shared token when one is stored, else a live
+    // passkey session for that same address. Both go as the same subprotocol offer.
+    function relayToken(url) {
+      const token = localStorage.getItem('herdr_relay_token');
+      if (token) return token;
+      const s = passkeySession();
+      return s && s.url === (url || localStorage.getItem('herdr_relay_url')) ? s.token : '';
+    }
+
     // The token as a WebSocket subprotocol offer, never in the URL: a request line is what proxies
     // and tunnel edges log, and Sec-WebSocket-Protocol is the one header a page may set on a socket.
     // base64url without padding, because a subprotocol must be an HTTP token and a configured secret
@@ -11987,6 +12007,8 @@ function convWebModeOf(conv) {
         document.getElementById('relayUrl').value = url;
         document.getElementById('relayToken').value = token;
       }
+      if (!token) token = relayToken(url);
+      if (typeof passkeyReset === 'function') passkeyReset(url);
       if (ws) ws.close();
       if (typeof pushStatusReceive === 'function') pushStatusReceive({});
       // start_options is a per-connection capability advertisement, never cached state.
@@ -12040,6 +12062,7 @@ function convWebModeOf(conv) {
         stateSyncOpen(socket);
         if (typeof plannerSocketOpened === 'function') plannerSocketOpened();
         if (typeof notifyLoad === 'function') notifyLoad();
+        if (typeof passkeyLoad === 'function') passkeyLoad();
       };
       socket.onclose = () => {
         if (ws !== socket) return;
@@ -12119,6 +12142,9 @@ function convWebModeOf(conv) {
                || msg.type === 'preview_tunnel' || msg.type === 'preview_register'
                || msg.type === 'preview_unregister') {
         if (typeof previewReceive === 'function') previewReceive(msg);
+      }
+      else if (msg.type === 'passkey') {
+        if (typeof passkeyReceive === 'function') passkeyReceive(msg);
       }
       else if (msg.type === 'notify_settings') {
         if (typeof notifyReceive === 'function') notifyReceive(msg);
