@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#1a1d22">
   <!-- Stamped by scripts/build.py, exactly as index.html's are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-04 17:59 fed44667">
+  <meta name="app-built" content="2026-12-04 18:39 41f59165">
   <script>
     // A storage namespace for this page, from `?ns=<name>`: another machine's room opened here
     // through this relay (`remote_rooms.js`) is this same app at this same origin, talking to that
@@ -8350,6 +8350,8 @@ dialog#machSwitch::backdrop { background: rgb(0 0 0 / 0.45); }
 .passkey-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 0; font-size: 0.78rem; }
 .passkey-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .passkey-meta { color: var(--muted); }
+.passkey-invite { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
+.passkey-link { flex: 1; min-width: 0; font-size: 0.72rem; padding: 4px 6px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 4px; }
 /* Beside Connect, and quieter than it: the token's button stays the group's primary. */
 .setting-group #passkeySignIn { margin-left: 6px; background: transparent; color: var(--text); border: 1px solid var(--border); }
 
@@ -22717,6 +22719,7 @@ convApplyTint();
       }
       if (Object.keys(spare).length) row.spare = spare;
       if (old.paused) row.paused = true;
+      if (old.key) row.key = true;   // signs with its link key (link_keys.py); set in the file
       const links = (remoteConfig.links || []).slice();
       if (remoteEdit.i === -1) links.push(row); else links[remoteEdit.i] = row;
       remotePut({as: remoteConfig.as || 'laptop', links}, tokens);
@@ -24006,19 +24009,25 @@ convApplyTint();
     // hosting the page; `?` is still read, for links printed before that. Read here, before
     // hashroute.js, which would take a `#relay=` fragment for a deep link it cannot open.
     const h = new URLSearchParams(location.hash.slice(1));
-    const inHash = h.has('relay') || h.has('token');
+    const inHash = h.has('relay') || h.has('token') || h.has('invite');
     const credentials = inHash ? h : q;
     const urlRelay = credentials.get('relay');
     if (urlRelay && /^wss?:\/\/[^\s]+$/i.test(urlRelay)) localStorage.setItem('herdr_relay_url', urlRelay);
     const urlToken = credentials.get('token');
     if (urlToken) localStorage.setItem('herdr_relay_token', urlToken);
+    // A passkey invite (passkey.js): one device, once, so it lives in this tab alone.
+    const urlInvite = inHash ? h.get('invite') : '';
+    if (urlInvite && urlRelay && /^[\w-]{8,64}$/.test(urlInvite)) {
+      try { sessionStorage.setItem('herdr_invite', JSON.stringify({url: urlRelay, code: urlInvite})); } catch (e) { /* private mode */ }
+    }
     // Both are credentials in a URL: they persist in the address bar, in history, and in any
     // screenshot of the phone. Stored, then stripped — everything downstream reads localStorage.
-    if (urlRelay || urlToken) {
+    if (urlRelay || urlToken || urlInvite) {
       q.delete('relay');
       q.delete('token');
       h.delete('relay');
       h.delete('token');
+      h.delete('invite');
       const rest = q.toString();
       const frag = inHash ? h.toString() : location.hash.slice(1);
       history.replaceState(null, '', location.pathname + (rest ? '?' + rest : '') + (frag ? '#' + frag : ''));
@@ -47595,7 +47604,14 @@ function pvMount(root, io = PV_HTTP) {
     // and when the relay address changes — and the tap asks the browser at once. Without one in
     // hand, the tap fetches it and asks on arrival, which Chrome allows; Safari then wants a
     // second tap, and the held challenge answers it.
-    const PASSKEY = {begin: null, keys: null, error: '', note: '', req: 0, wait: {}};
+    //
+    // An invite link (`#invite=`, kept by settings.js for this tab) opens `/passkey` the same way,
+    // trades the code for a create challenge, and the Connect card's button becomes "Add a
+    // passkey for <machine>": that one tap makes the passkey and signs the device in.
+    //
+    // A socket let in by a session confirms with the passkey (PASSKEY.confirm) before it adds,
+    // invites or removes; `begin` holds the confirmation challenge for the tap.
+    const PASSKEY = {begin: null, keys: null, invites: null, confirm: false, link: '', error: '', note: '', req: 0, wait: {}};
     let pkHeld = null;
 
     function passkeySupported() {
@@ -47647,22 +47663,82 @@ function pvMount(root, io = PV_HTTP) {
         u.search = '';
         address = u.href;
       } catch (e) { return null; }
-      const held = {url, sock: new WebSocket(address), msg: null, go: false};
+      const invite = pkInvite();
+      const held = {url, sock: new WebSocket(address), msg: null, go: false,
+                    invite: invite && invite.url === url ? invite.code : ''};
       pkHeld = held;
       held.sock.onmessage = e => {
         let msg;
         try { msg = JSON.parse(e.data); } catch (err) { return; }
         if (msg.type === 'passkey_challenge') {
+          if (held.invite) { held.sock.send(JSON.stringify({type: 'passkey_invite', code: held.invite})); return; }
           held.msg = msg;
           held.at = Date.now();
           if (held.go) pkAssert(held);
+        } else if (msg.type === 'passkey_invite_ok') {
+          held.create = msg;
+          held.at = Date.now();
+          pkRenderSignIn();
+          pkNote('This link adds a passkey for ' + (msg.machine || 'this relay') + '. Tap the button to make it with Face ID or Touch ID.');
+          if (held.go) pkInviteCreate(held);
         } else if (msg.type === 'passkey_session') {
           pkSignedIn(held, msg);
         }
       };
       held.sock.onerror = () => { if (pkHeld === held && held.go) pkNote('Could not reach the relay at that address.', true); };
-      held.sock.onclose = () => { if (pkHeld === held) pkHeld = null; };
+      held.sock.onclose = () => {
+        if (pkHeld !== held) return;
+        pkHeld = null;
+        if (held.create) pkRenderSignIn();
+      };
       return held;
+    }
+
+    function pkInvite() {
+      try { return JSON.parse(sessionStorage.getItem('herdr_invite') || 'null'); } catch (e) { return null; }
+    }
+
+    function pkInviteDone() {
+      try { sessionStorage.removeItem('herdr_invite'); } catch (e) { /* private mode */ }
+      pkRenderSignIn();
+    }
+
+    function pkInviteCreate(held) {
+      if (held !== pkHeld || held.busy) return;
+      held.go = false;
+      if (held.sock.readyState !== 1 || Date.now() - held.at > 240000) {
+        pkHeld = null;
+        held.sock.close();
+        pkNote('The relay stopped waiting. Tap again.', true);
+        passkeyPrepare(held.url);
+        return;
+      }
+      held.busy = true;
+      const m = held.create;
+      const who = 'herdr · ' + (m.machine || location.hostname);
+      navigator.credentials.create({publicKey: {
+        challenge: pkBytes(m.challenge), rp: {name: 'herdr'},
+        user: {id: crypto.getRandomValues(new Uint8Array(16)), name: who, displayName: who},
+        pubKeyCredParams: [-7, -8, -257].map(alg => ({type: 'public-key', alg})),
+        authenticatorSelection: {residentKey: 'required', userVerification: 'required'},
+        attestation: 'none', timeout: 60000,
+        excludeCredentials: (m.exclude || []).map(id => ({type: 'public-key', id: pkBytes(id)})),
+      }}).then(cred => {
+        if (held !== pkHeld) return;
+        if (held.sock.readyState !== 1) throw new Error('the relay stopped waiting; tap again');
+        const key = cred.response.getPublicKey && cred.response.getPublicKey();
+        if (!key) throw new Error('this browser does not hand over the public key');
+        pkNote('Checking…');
+        held.sock.send(JSON.stringify({type: 'passkey_register', id: cred.id, name: pkDevice(),
+          clientData: pkB64(cred.response.clientDataJSON), publicKey: pkB64(key),
+          alg: cred.response.getPublicKeyAlgorithm()}));
+      }).catch(e => {
+        held.busy = false;
+        if (held !== pkHeld) return;
+        pkNote(e && e.name === 'NotAllowedError' ? 'Cancelled, or the page needs another tap. Tap the button again.'
+          : e && e.name === 'InvalidStateError' ? 'This device already has a passkey for this relay. Sign in with it instead.'
+          : 'Could not add a passkey: ' + (e && e.message || e), true);
+      });
     }
 
     function passkeySignIn() {
@@ -47670,6 +47746,11 @@ function pvMount(root, io = PV_HTTP) {
       if (!url) { pkNote('Enter the relay URL first.', true); return; }
       const held = passkeyPrepare(url);
       if (!held) { pkNote('This page cannot use a passkey.', true); return; }
+      if (held.invite) {
+        if (held.create) pkInviteCreate(held);
+        else held.go = true;
+        return;
+      }
       pkNote('');
       if (held.msg) pkAssert(held);
       else held.go = true;
@@ -47706,6 +47787,7 @@ function pvMount(root, io = PV_HTTP) {
       held.sock.close();
       if (held !== pkHeld || pkSignInUrl() !== held.url) return;
       pkHeld = null;
+      if (held.invite) pkInviteDone();
       if (!msg.ok) { pkNote('The relay refused: ' + (msg.error || 'unknown reason') + '.', true); return; }
       localStorage.removeItem('herdr_relay_token');
       document.getElementById('relayToken').value = '';
@@ -47745,12 +47827,69 @@ function pvMount(root, io = PV_HTTP) {
       const done = PASSKEY.wait[msg.req];
       delete PASSKEY.wait[msg.req];
       if (msg.keys) PASSKEY.keys = msg.keys;
+      if (msg.invites) PASSKEY.invites = msg.invites;
+      if ('confirm' in msg) PASSKEY.confirm = !!msg.confirm;
       PASSKEY.error = msg.ok === false ? msg.error || 'The relay refused.' : '';
       if (done) done(msg);
       passkeyRender();
     }
 
+    // A session socket's step-up: one Face ID over the challenge `begin` held, good for a few
+    // minutes of adding, inviting and removing. The action that asked for it is tapped again.
+    function pkConfirmFirst() {
+      if (!PASSKEY.confirm) return false;
+      const begin = PASSKEY.begin;
+      if (!begin || !begin.proof || Date.now() - begin.at > 240000) {
+        PASSKEY.error = 'Getting ready to confirm. Tap again.';
+        passkeyRender();
+        passkeyLoad();
+        return true;
+      }
+      const proof = begin.proof;
+      begin.proof = null;
+      navigator.credentials.get({publicKey: {
+        challenge: pkBytes(proof), rpId: location.hostname, userVerification: 'required', timeout: 60000,
+        allowCredentials: (begin.ids || []).map(id => ({type: 'public-key', id: pkBytes(id)})),
+      }}).then(cred => passkeyAsk({op: 'confirm', proof: {id: cred.id,
+        clientData: pkB64(cred.response.clientDataJSON), authData: pkB64(cred.response.authenticatorData),
+        signature: pkB64(cred.response.signature)}}))
+        .then(m => { PASSKEY.note = m.ok ? 'Confirmed for five minutes. Tap what you wanted again.' : ''; passkeyRender(); })
+        .catch(e => {
+          PASSKEY.error = e && e.name === 'NotAllowedError' ? 'Cancelled, or the page needs another tap.'
+            : 'Could not confirm: ' + (e && e.message || e);
+          passkeyRender();
+          passkeyLoad();
+        });
+      return true;
+    }
+
+    function passkeyInvite() {
+      if (pkConfirmFirst()) return;
+      PASSKEY.note = '';
+      passkeyAsk({op: 'invite'}).then(m => {
+        if (!m.ok) return;
+        const relay = localStorage.getItem('herdr_relay_url') || (typeof wsBase === 'string' ? wsBase : '');
+        PASSKEY.link = location.origin + location.pathname + '#relay=' + encodeURIComponent(relay) + '&invite=' + m.code;
+        PASSKEY.note = 'Open this link on the new device within ten minutes. It works once.';
+        passkeyRender();
+      }).catch(e => { PASSKEY.error = e.message; passkeyRender(); });
+    }
+
+    function passkeyInviteShare() {
+      if (navigator.share) { navigator.share({title: 'herdr passkey invite', url: PASSKEY.link}).catch(() => {}); return; }
+      navigator.clipboard.writeText(PASSKEY.link).then(() => { PASSKEY.note = 'Link copied.'; passkeyRender(); },
+        () => { PASSKEY.error = 'Could not copy; select the link instead.'; passkeyRender(); });
+    }
+
+    function passkeyInviteCancel(id) {
+      if (pkConfirmFirst()) return;
+      PASSKEY.note = '';
+      PASSKEY.link = '';
+      passkeyAsk({op: 'invite_cancel', id}).catch(e => { PASSKEY.error = e.message; passkeyRender(); });
+    }
+
     function passkeyAdd() {
+      if (pkConfirmFirst()) return;
       const begin = PASSKEY.begin;
       PASSKEY.begin = null;
       if (!begin || Date.now() - begin.at > 240000) {
@@ -47800,13 +47939,17 @@ function pvMount(root, io = PV_HTTP) {
     }
 
     function passkeyRemove(id) {
+      if (pkConfirmFirst()) return;
       PASSKEY.note = '';
       passkeyAsk({op: 'remove', id}).catch(e => { PASSKEY.error = e.message; passkeyRender(); });
     }
 
     function pkRenderSignIn() {
       const btn = document.getElementById('passkeySignIn');
-      if (btn) btn.hidden = !passkeySupported();
+      if (!btn) return;
+      btn.hidden = !passkeySupported();
+      const m = pkHeld && pkHeld.invite && pkHeld.create;
+      btn.textContent = m ? 'Add a passkey for ' + (m.machine || 'this relay') : 'Sign in with passkey';
     }
 
     function passkeyRender() {
@@ -47828,13 +47971,21 @@ function pvMount(root, io = PV_HTTP) {
             aria-label="Remove passkey ${esc(k.name)}">Remove</button></li>`;
       }).join('');
       const connected = ws && ws.readyState === 1;
+      const invites = (PASSKEY.invites || []).map(i => `<li class="passkey-row"><span>Invite <span class="passkey-meta">· expires ${esc(new Date(i.exp * 1000).toLocaleTimeString())}</span></span>
+          <button type="button" class="notify-btn" data-id="${esc(i.id)}" onclick="passkeyInviteCancel(this.dataset.id)"
+            aria-label="Cancel invite expiring ${esc(new Date(i.exp * 1000).toLocaleTimeString())}">Cancel</button></li>`).join('');
       body.innerHTML = `
         <div class="hint">${using ? `Signed in with a passkey until ${esc(new Date(s.exp * 1000).toLocaleString())}.`
           : 'Face ID, Touch ID or a security key, beside the token. Each relay keeps its own.'}</div>
         ${rows ? `<ul class="passkey-list">${rows}</ul>` : connected && PASSKEY.keys ? '<div class="hint">No passkeys on this relay yet.</div>' : ''}
+        ${invites ? `<ul class="passkey-list" aria-label="Open invites">${invites}</ul>` : ''}
+        ${PASSKEY.confirm && connected ? '<div class="hint">Signed in with a passkey: adding, inviting and removing ask for it again first.</div>' : ''}
         <div class="notify-actions">
           <button type="button" class="notify-btn" onclick="passkeyAdd()" ${connected ? '' : 'disabled'}>Add passkey</button>
+          <button type="button" class="notify-btn" onclick="passkeyInvite()" ${connected ? '' : 'disabled'}>Invite a device</button>
         </div>
+        ${PASSKEY.link ? `<div class="passkey-invite"><input class="passkey-link" readonly aria-label="Invite link" value="${esc(PASSKEY.link)}" onfocus="this.select()">
+          <button type="button" class="notify-btn" onclick="passkeyInviteShare()">${navigator.share ? 'Share' : 'Copy'}</button></div>` : ''}
         ${PASSKEY.error ? `<div class="hint notify-error" role="alert">${esc(PASSKEY.error)}</div>`
           : PASSKEY.note ? `<div class="hint" role="status">${esc(PASSKEY.note)}</div>` : ''}`;
     }
@@ -47843,6 +47994,9 @@ function pvMount(root, io = PV_HTTP) {
       if (pkHeld && pkHeld.url !== url) { pkHeld.sock.close(); pkHeld = null; }
       PASSKEY.begin = null;
       PASSKEY.keys = null;
+      PASSKEY.invites = null;
+      PASSKEY.confirm = false;
+      PASSKEY.link = '';
       PASSKEY.wait = {};
     }
 
@@ -47851,6 +48005,8 @@ function pvMount(root, io = PV_HTTP) {
       if (pkHeld && pkHeld.url !== pkSignInUrl()) { pkHeld.sock.close(); pkHeld = null; }
     });
     pkRenderSignIn();
+    // An invite link: open `/passkey` now, so the code is checked and the tap has a challenge.
+    if (pkInvite() && passkeySupported()) passkeyPrepare(pkInvite().url);
 
   </script>
   <script>

@@ -71,7 +71,7 @@
   <meta name="theme-color" content="#1a1b26">
   <!-- Stamped by scripts/build.py, exactly as the other two pages' are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-04 17:59 fed44667">
+  <meta name="app-built" content="2026-12-04 18:39 41f59165">
   <!-- Settings' background tint, before first paint; src/app_tint.css draws it. -->
   <script>
     try {
@@ -12893,19 +12893,25 @@ function convWebModeOf(conv) {
     // hosting the page; `?` is still read, for links printed before that. Read here, before
     // hashroute.js, which would take a `#relay=` fragment for a deep link it cannot open.
     const h = new URLSearchParams(location.hash.slice(1));
-    const inHash = h.has('relay') || h.has('token');
+    const inHash = h.has('relay') || h.has('token') || h.has('invite');
     const credentials = inHash ? h : q;
     const urlRelay = credentials.get('relay');
     if (urlRelay && /^wss?:\/\/[^\s]+$/i.test(urlRelay)) localStorage.setItem('herdr_relay_url', urlRelay);
     const urlToken = credentials.get('token');
     if (urlToken) localStorage.setItem('herdr_relay_token', urlToken);
+    // A passkey invite (passkey.js): one device, once, so it lives in this tab alone.
+    const urlInvite = inHash ? h.get('invite') : '';
+    if (urlInvite && urlRelay && /^[\w-]{8,64}$/.test(urlInvite)) {
+      try { sessionStorage.setItem('herdr_invite', JSON.stringify({url: urlRelay, code: urlInvite})); } catch (e) { /* private mode */ }
+    }
     // Both are credentials in a URL: they persist in the address bar, in history, and in any
     // screenshot of the phone. Stored, then stripped — everything downstream reads localStorage.
-    if (urlRelay || urlToken) {
+    if (urlRelay || urlToken || urlInvite) {
       q.delete('relay');
       q.delete('token');
       h.delete('relay');
       h.delete('token');
+      h.delete('invite');
       const rest = q.toString();
       const frag = inHash ? h.toString() : location.hash.slice(1);
       history.replaceState(null, '', location.pathname + (rest ? '?' + rest : '') + (frag ? '#' + frag : ''));
