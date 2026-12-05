@@ -11,7 +11,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-05 07:35 e06dcf51">
+  <meta name="app-built" content="2026-12-05 08:32 6f868b29">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -21934,9 +21934,10 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
 
     const REMOTE_ROUTES = {ssh: 'SSH', http: 'HTTP (tunnel)', lan: 'LAN (HTTP)'};
 
-    // The route a saved row is on: a url with its token is the tunnel, a url alone the LAN.
+    // The route a saved row is on: a url with its token or its link key is the tunnel; a url
+    // alone the LAN (link.py route_of).
     function remoteRowRoute(row) {
-      return !row.url ? 'ssh' : row.token_file ? 'http' : 'lan';
+      return !row.url ? 'ssh' : row.token_file || row.key ? 'http' : 'lan';
     }
 
     // One route's saved settings on a row: the row itself on the route it is on, its `spare` for
@@ -21961,8 +21962,9 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
           `</label>`).join('') + `</div>` +
         fields('http') +
         `<label class="wide">Relay link${remoteInput('url', http.url, 'wss://… its tunnel')}</label>` +
-        `<label class="wide">Auth token${remoteInput('token', '', http.token_file ? 'saved — blank keeps it'
-          : 'its HERDR_RELAY_TOKEN', ' type="password" autocomplete="new-password"')}</label></div>` +
+        (http.key && !http.token_file ? `<div class="hint wide">Signed with this machine's link key: no token needed.</div></div>`
+          : `<label class="wide">Auth token${remoteInput('token', '', http.token_file ? 'saved — blank keeps it'
+          : 'its HERDR_RELAY_TOKEN', ' type="password" autocomplete="new-password"')}</label></div>`) +
         fields('lan') +
         `<label class="wide">Relay address${remoteInput('lan_url', lan.url, 'ws://<host>:8375 on this network')}</label>` +
         `<div class="hint wide">No token is sent: that relay must run its LAN listener open (HERDR_LAN_OPEN=1).</div></div>` +
@@ -22030,10 +22032,11 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
       const old = (remoteConfig.links || [])[i];
       const from = old && remoteRowRoute(old);
       if (!old || from === route || !(route in (old.spare || {}))) return;
-      const {name, spare: oldSpare, paused, ...fields} = old;
+      const {name, spare: oldSpare, paused, peer_key, ...fields} = old;
       const spare = {...oldSpare, [from]: fields};
       delete spare[route];
       const row = {name, ...oldSpare[route], spare};
+      if (peer_key) row.peer_key = peer_key;
       if (paused) row.paused = true;
       remotePut({as: remoteConfig.as || 'laptop', links: remoteConfig.links.map((l, j) => j === i ? row : l)});
     }
@@ -22099,18 +22102,21 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
       if (httpUrl) routes.http.url = httpUrl;
       const oldHttp = remoteRouteRow(old, 'http');
       if (oldHttp.token_file) routes.http.token_file = oldHttp.token_file;
+      if (oldHttp.key) routes.http.key = true;   // signs with its link key (link_keys.py); set in the file
       for (const [k] of REMOTE_FIELDS) {
         const v = value(k);
         if (v) routes.ssh[k] = REMOTE_PORTS.has(k) && /^\d+$/.test(v) ? Number(v) : v;
       }
       // Fields this form does not show, such as arbiter_dir, stay with the SSH route.
       const oldSsh = remoteRouteRow(old, 'ssh');
-      for (const k of Object.keys(oldSsh)) if (!(k in routes.ssh) && !['name', 'spare'].includes(k)
+      for (const k of Object.keys(oldSsh)) if (!(k in routes.ssh) && !['name', 'spare', 'peer_key', 'paused'].includes(k)
         && !REMOTE_FIELDS.some(f => f[0] === k)) routes.ssh[k] = oldSsh[k];
       if (route === 'http') {
         const token = value('token');
         if (token) { tokens[name] = token; delete routes.http.token_file; }
-        else if (!routes.http.token_file) { remoteHint("Paste the remote relay's auth token."); return; }
+        else if (!routes.http.token_file && !routes.http.key) {
+          remoteHint("Paste the remote relay's auth token."); return;
+        }
       }
       const row = {name, ...routes[route]};
       // The others, kept for switching back: a tunnel only with its saved token, which a token
@@ -22120,12 +22126,12 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
         // An SSH route on its defaults has no fields, and is kept if the row had it.
         const had = r === 'ssh' && !!old.name && (remoteRowRoute(old) === 'ssh' || 'ssh' in (old.spare || {}));
         if (r === route || (!Object.keys(routes[r]).length && !had)) continue;
-        if (r === 'http' && !(routes.http.url && routes.http.token_file)) continue;
+        if (r === 'http' && !(routes.http.url && (routes.http.token_file || routes.http.key))) continue;
         spare[r] = routes[r];
       }
       if (Object.keys(spare).length) row.spare = spare;
       if (old.paused) row.paused = true;
-      if (old.key) row.key = true;   // signs with its link key (link_keys.py); set in the file
+      if (old.peer_key) row.peer_key = old.peer_key;   // the machine's pinned key: beacon follow
       const links = (remoteConfig.links || []).slice();
       if (remoteEdit.i === -1) links.push(row); else links[remoteEdit.i] = row;
       remotePut({as: remoteConfig.as || 'laptop', links}, tokens);
