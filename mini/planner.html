@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#1a1b26">
   <!-- Stamped by scripts/build.py, as every page's are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-02 17:50 f5a54c1b">
+  <meta name="app-built" content="2026-12-04 16:41 49888610">
   <title>Usage Planner</title>
   <link rel="icon"
     href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2016%2016'%3E%3Crect%20width='16'%20height='16'%20rx='4'%20fill='%231a1b26'/%3E%3Crect%20x='2'%20y='9'%20width='3'%20height='4'%20rx='1'%20fill='%237aa2f7'/%3E%3Crect%20x='6.5'%20y='6'%20width='3'%20height='7'%20rx='1'%20fill='%239ece6a'/%3E%3Crect%20x='11'%20y='3'%20width='3'%20height='10'%20rx='1'%20fill='%23ff9e64'/%3E%3C/svg%3E">
@@ -589,17 +589,25 @@ function plannerOnHours(from, to, wins) {
 // Runs the accounts forward from `now`, one in use at a time. Returns the plan:
 //   segments: [{start, end, id, off}]  id null for a gap with nothing usable, or, with off set,
 //             outside the hours of use (opts.windows, from plannerHoursOfUse)
-//   parallel: [{start, end, id, lane}]  bonus use alongside the main line (opts.parallel only)
-//   burns:    [{t, id, credit, gainH, why}]   why 'gap', 'full' or 'expiring'
+//   parallel: [{start, end, id, lane, why}]  bonus use alongside the main line (opts.parallel
+//             only); why 'credit' for an account a burn refilled, 'risk' for one the main line
+//             cannot finish before its week resets
+//   burns:    [{t, id, credit, gainH, why, weekEnd}]   why 'gap', 'full' or 'expiring'; weekEnd is
+//             where a Codex burn moves the 7d reset to (a Claude burn keeps it)
 //   resets:   [{t, id, lostPct}]  natural 7d resets, and the headroom each one throws away
 //   expired:  [{t, id, credit}]   credits that lapsed unused
 //   bonusH:   hours of parallel use
 //   offH:     hours outside the hours of use
 //
-// opts.parallel: spend reset credits for their full value rather than only to fill a gap. A
-// credit is burned the moment its account's week is used up with time enough left to use all of
-// it again; that account then runs as a bonus beside the main line (lane 1, 2, …) until it runs
-// dry or its week resets. The main line takes a bonus account only when nothing else is usable.
+// opts.parallel: more than one account may run at once (another machine, or a second cswap
+// profile). Two things then run beside the main line (lane 1, 2, …), each until it runs dry or
+// its week resets:
+//   - an account the main line cannot finish before its week resets, as soon as that is so: with
+//     the main line owing the current pick and the earlier deadlines first, its week would end
+//     with allowance unused;
+//   - an account a reset credit refilled: the credit is burned for its full value, the moment its
+//     week is used up with time enough left to use all of it again, rather than only for a gap.
+// The main line takes a bonus account only when nothing else is usable.
 //
 // opts.rotate: an account need not run dry before the next. At every session boundary (fillH
 // hours on one account) the main line re-picks by least slack — hours to its week end less the
@@ -636,15 +644,20 @@ function plannerSimulate(accounts, now, opts = {}) {
   const usable = s => (!s.hasFive || s.p5 < 100 - 1e-6) && s.p7 < 100 - 1e-6 && s.pMonth < 100 - 1e-6;
   const burn = (s, c, t, why) => {
     s.credits.splice(s.credits.indexOf(c), 1);
-    out.burns.push({t, id: s.id, credit: c, gainH: creditGainH(s, t, r7), why});
+    const gainH = creditGainH(s, t, r7);
     s.p5 = 0; s.t5 = null; s.p7 = 0;
-    if (!s.keepsWeek) s.t7 = null;
+    // A Codex reset restarts the week from the reset itself: its 7d reset moves to a week on.
+    if (!s.keepsWeek) s.t7 = t + PLAN_WEEK;
+    out.burns.push({t, id: s.id, credit: c, gainH, why, weekEnd: s.keepsWeek ? null : s.t7});
     // In parallel mode every burn but a gap's runs beside the main line, in the lowest free lane.
-    if (parallel && why !== 'gap' && !s.lane) {
-      const taken = new Set(st.map(x => x.lane).filter(Boolean));
-      s.lane = 1;
-      while (taken.has(s.lane)) s.lane++;
-    }
+    if (parallel && why !== 'gap') lane(s, 'credit');
+  };
+  const lane = (s, why) => {
+    if (s.lane) return;
+    const taken = new Set(st.map(x => x.lane).filter(Boolean));
+    s.lane = 1;
+    while (taken.has(s.lane)) s.lane++;
+    s.laneWhy = why;
   };
   // Consumes `h` hours of use on one account.
   const use = (s, t, h) => {
@@ -732,6 +745,17 @@ function plannerSimulate(accounts, now, opts = {}) {
     let pick = keep || st.filter(s => usable(s) && !s.lane).sort(byOrder)[0]
       || st.filter(usable).sort(byOrder)[0];
     if (pick && !pick.lane) pick = urgent(pick, t) || pick;
+    // Parallel: an account the main line cannot finish before its week resets starts beside it
+    // now. The main line owes the pick first, then the others by deadline; one whose deadline comes
+    // before its turn would end would lose allowance, so it takes a lane instead.
+    // ponytail: hours of use summed, as plannerRoom does; a 5h cap on the main line is ignored here.
+    if (parallel) {
+      let owed = pick ? needH(pick) : 0;
+      for (const s of st.filter(s => s !== pick && usable(s) && !s.lane && s.t7 != null).sort(order)) {
+        if (plannerOnHours(t, s.t7, wins) < owed + needH(s) - 1e-6) lane(s, 'risk');
+        else owed += needH(s);
+      }
+    }
     if (pick) {
       pick.lane = 0;
       if (pick.id !== cur || runH >= fillH - 1e-6) runH = 0;
@@ -758,8 +782,8 @@ function plannerSimulate(accounts, now, opts = {}) {
     const usedH = (next - t) / PLAN_H;
     for (const s of side) {
       const prev = out.parallel.findLast(g => g.id === s.id && g.lane === s.lane);
-      if (prev && prev.end === t) prev.end = next;
-      else out.parallel.push({start: t, end: next, id: s.id, lane: s.lane});
+      if (prev && prev.end === t && prev.why === (s.laneWhy || 'credit')) prev.end = next;
+      else out.parallel.push({start: t, end: next, id: s.id, lane: s.lane, why: s.laneWhy || 'credit'});
       out.bonusH += usedH;
       use(s, t, usedH);
     }
@@ -783,7 +807,8 @@ function plannerSimulate(accounts, now, opts = {}) {
 // started are left out, since their first use sets the deadline; reset credits are left out too,
 // since an unused one is already reported as spare.
 // Returns {room, accounts: [{id, room, left, deadline}]}; room is Infinity with no account at risk.
-// With hours of use, every hour counted is an hour of use.
+// With hours of use, every hour counted is an hour of use. With opts.parallel an account the main
+// line cannot reach in time runs beside it (plannerSimulate), so each only has to fit its own week.
 // ponytail: the 5h cap counts whole windows in hours of use, not where each window falls.
 function plannerRoom(accounts, now, opts = {}) {
   const S = opts.weekPerFive ?? WEEK_PER_FIVE;
@@ -795,7 +820,7 @@ function plannerRoom(accounts, now, opts = {}) {
   const rows = due.map(a => {
     const left = (100 - a.week.pct) / S;
     const hours = plannerOnHours(now, a.week.resetsAt, wins);
-    need += left * fillH;
+    need = opts.parallel ? left * fillH : need + left * fillH;
     const edf = (hours - need) / fillH;
     let cap = Infinity;
     if (a.five) {
@@ -891,7 +916,7 @@ const PV_MARKUP = `
     <button id="refresh" hidden>Refresh</button>
     <span id="runMsg" class="small muted" role="status"></span>
     <span class="grow"></span>
-    <label class="switch detail" title="Spend reset credits when they pay in full, and run the refilled account beside the main one"><input type="checkbox" role="switch" id="parallel">Parallel bonus</label>
+    <label class="switch detail" title="More than one account at once (another machine, or a second profile): an account one line cannot finish before its week resets runs beside the main one, and reset credits are spent when they pay in full"><input type="checkbox" role="switch" id="parallel">Parallel bonus</label>
     <label class="switch detail" title="Switch accounts every session by least slack, instead of running each one until its week is used up"><input type="checkbox" role="switch" id="rotate">Take turns per session</label>
     <button id="gear" aria-haspopup="dialog" title="Settings"><svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span id="hoursSum">all day</span></button>
   </header>
@@ -1182,7 +1207,7 @@ function pvAccounts(doc, plan, room, now, colors) {
     const rows = a.credits.map(c => {
       const burned = plan.burns.find(b => b.credit && b.credit.id === c.id && b.id === a.id);
       const lapsed = plan.expired.find(x => x.credit && x.credit.id === c.id && x.id === a.id);
-      return row(burned ? `<span class="burn-key">${PV_STAR}</span> burn ${pvWhen(burned.t, now)}`
+      return row(burned ? `<span class="burn-key">${PV_STAR}</span> burn ${pvWhen(burned.t, now)}${burned.weekEnd ? ' · week restarts' : ''}`
           : lapsed ? '<span class="lost">lapses unused</span>' : 'not needed in 30d',
         `<span class="credit-key">${PV_FLAG}</span> ${c.expiresAt == null ? 'no expiry given' : `expires ${pvWhen(c.expiresAt, now)}`}`);
     }).join('') + (lost && lost.lostPct >= 1
@@ -1217,7 +1242,8 @@ function pvLanes(doc, plan, colors, now, planOrder = false) {
     ['Hours of use', pvHoursText()]]});
   const bonusTip = g => ({head: `${name(g.id)} · parallel bonus`, rows: [acct(g.id), ['Lane', `${pvOrdinal(g.lane + 1)} line, beside the main one`],
     ['From', pvAt(g.start, now)], ['To', pvAt(g.end, now)], ['Length', pvLen(g.start, g.end, pvF(doc))],
-    ['Why', 'a reset credit refilled this account while another is in use']]});
+    ['Why', g.why === 'risk' ? 'one line cannot use this account’s week before it resets: run it beside the main one, on another machine or a second profile'
+      : 'a reset credit refilled this account while another is in use']]});
   const fill = pvF(doc);
   const head = {label: cmd.name, head: true, fill, group: `prov-${doc.provider}`, thin: true, items: plan.segments
     .map(g => ({start: g.start, end: g.end, cls: g.off ? 'off' : g.id == null ? 'idle' : '', color: g.id == null ? '' : colors[g.id],
@@ -1249,6 +1275,7 @@ function pvLanes(doc, plan, colors, now, planOrder = false) {
     ...plan.burns.filter(b => b.id === a.id).map(b => ({t: b.t, glyph: PV_STAR, cls: 'burn', tip: {
       head: `${a.name} · burn a reset credit`, rows: [acct(a.id), ['When', pvAt(b.t, now)],
         ['Gives back', `${pvHours(b.gainH)} · +${pvSessions(b.gainH / pvF(doc))}`],
+        ...(b.weekEnd ? [['Week', `restarts: 7d reset moves to ${pvAt(b.weekEnd, now)}`]] : []),
         ['Why', b.why === 'full' ? 'its week is used up, with time to use all of it again: run it in parallel'
           : b.why === 'gap' ? 'nothing else is usable: it fills the gap' : 'the credit expires next: use what it can still give'],
         ['How', cmd.burn(a.id) || 'reset it in the Claude app']]}})),
@@ -1323,7 +1350,7 @@ function pvChips(doc, plan, room, now) {
   const S = pvS(doc);
   const lost = plan.resets.reduce((n, r) => n + r.lostPct, 0) / S;
   const n = doc.accounts.filter(a => a.ok).length;
-  const roomTitle = `Sessions you can skip before weekly allowance goes unused, at ${pvF(doc)}h per session, one account at a time.`;
+  const roomTitle = `Sessions you can skip before weekly allowance goes unused, at ${pvF(doc)}h per session, ${pvToggle('parallel') ? 'with accounts run in parallel when one line cannot finish them' : 'one account at a time'}.`;
   const roomChip = room.room === Infinity ? ''
     : room.room < 0 ? `<span class="chip bad" title="${roomTitle}">${pvSessions(-room.room)} will go unused</span>`
     : room.room < pvWarnSessions(doc) ? `<span class="chip warn" title="${roomTitle}">thin: ${pvSessions(room.room)} of room</span>`
@@ -1338,7 +1365,7 @@ function pvChips(doc, plan, room, now) {
   // Reset credits and reset waste on a line of their own, under coverage and room.
   const resets = [
     plan.burns.length ? `<span class="chip"><span class="burn-key">${PV_STAR}</span> ${plan.burns.length} reset${plan.burns.length > 1 ? 's' : ''} to burn</span>` : '',
-    plan.bonusH ? `<span class="chip bonus detail" title="Reset credits spent for their full value, used alongside the main line">+${pvSessions(plan.bonusH / pvF(doc))} in parallel, 30d</span>` : '',
+    plan.bonusH ? `<span class="chip bonus detail" title="Use alongside the main line: accounts it cannot finish in time, and reset credits spent for their full value">+${pvSessions(plan.bonusH / pvF(doc))} in parallel, 30d</span>` : '',
     spare ? `<span class="chip warn detail" title="Credits that lapse unused even running all day: spare capacity, free for any work"><span class="credit-key">${PV_FLAG}</span> ${spare} spare reset${spare > 1 ? 's' : ''}</span>` : '',
     lost >= 0.1 ? `<span class="chip warn detail" title="Weekly headroom left at resets: spare capacity, free for any work">${pvSessions(lost)} unused at resets</span>` : '',
   ];
@@ -1440,7 +1467,7 @@ function pvRender() {
     modes: () => pvModes(docs, now),
   };
   out.innerHTML = `${PV.pageSections.filter(([, on]) => on).map(([id]) => blocks[id]()).join('')}
-    <div class="small muted detail">Plans assume one account on the main line at a time, ${pvHoursSpec().mode === 'window' ? `only in hours of use (${pvEsc(pvHoursText())})` : 'all 24 hours'}, one session per ${docs.map(d => `${pvF(d)}h of use on ${PV_CMD[d.provider].name}`).join(', ')}${pvToggle('parallel') ? ', and reset credits spent for full value run in parallel beside it' : ''}${pvToggle('rotate') ? '; accounts take turns a session at a time' : '; each account runs until its week is used up'}. A Claude reset keeps the week's end date; a Codex reset restarts the week.${PV.docs.opencode ? ` An OpenCode Go session is ${pvS(PV.docs.opencode)}% of its week and ${pvM(PV.docs.opencode)}% of its month (Settings). The monthly allowance also caps use; only the reported monthly reset is known, so Refresh to learn subsequent resets.` : ''} <a href="#" id="again">Load new data</a></div>`;
+    <div class="small muted detail">Plans assume one account on the main line at a time, ${pvHoursSpec().mode === 'window' ? `only in hours of use (${pvEsc(pvHoursText())})` : 'all 24 hours'}, one session per ${docs.map(d => `${pvF(d)}h of use on ${PV_CMD[d.provider].name}`).join(', ')}${pvToggle('parallel') ? ', with an account it cannot finish before its week resets, and reset credits spent for full value, run in parallel beside it' : ''}${pvToggle('rotate') ? '; accounts take turns a session at a time' : '; each account runs until its week is used up'}. A Claude reset keeps the week's end date; a Codex reset restarts the week.${PV.docs.opencode ? ` An OpenCode Go session is ${pvS(PV.docs.opencode)}% of its week and ${pvM(PV.docs.opencode)}% of its month (Settings). The monthly allowance also caps use; only the reported monthly reset is known, so Refresh to learn subsequent resets.` : ''} <a href="#" id="again">Load new data</a></div>`;
   out.querySelectorAll('.tl-wrap, .steps').forEach((el, i) => {
     if (scrolls[i]) [el.scrollLeft, el.scrollTop] = scrolls[i];
   });
