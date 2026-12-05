@@ -11,7 +11,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-05 08:32 6f868b29">
+  <meta name="app-built" content="2026-12-05 08:49 f633e8ed">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -21482,6 +21482,7 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
     let remoteConfig = null;         // the links file as written, for Settings
     let remoteRoutes = new Map();    // name -> {url, via}, the relay's routes, for Settings
     let remoteEditable = false;      // whether the relay takes this connection's links_put
+    let remoteConfirm = false;       // a passkey session: each links_put takes a Face ID first
 
     // Keeps a machine for every linked one and drops the ones no longer linked. Called on every
     // `links` message; the rooms come in `remote_rooms`.
@@ -21491,7 +21492,7 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
       remoteConfig = msg.config || null;
       remoteRoutes = new Map((msg.links || []).map(l => [l.name, l]));
       // Sent with the copy on connect only: the broadcasts after it are everybody's.
-      if ('editable' in msg) remoteEditable = !!msg.editable;
+      if ('editable' in msg) { remoteEditable = !!msg.editable; remoteConfirm = !!msg.confirm; }
       for (const host of [...remoteLinks.keys()]) {
         if (remoteRoutes.has(host)) continue;
         remoteRoomDrop(host);
@@ -22148,8 +22149,11 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
       remotePut({as: value.trim(), links: remoteConfig.links || []});
     }
 
-    function remotePut(config, tokens) {
+    function remotePut(config, tokens, confirmed) {
       if (!ws || ws.readyState !== 1) { remoteHint('Not connected — nothing was saved.'); return; }
+      // A passkey session confirms each change with Face ID (pkStepUp, passkey.js), then it is sent.
+      if (remoteConfirm && !confirmed && typeof pkStepUp === 'function'
+          && pkStepUp(() => remotePut(config, tokens, true), remoteHint)) return;
       remoteHint('Saving…');
       ws.send(JSON.stringify({type: 'links_put', config, ...(tokens && Object.keys(tokens).length ? {tokens} : {})}));
     }
@@ -59903,7 +59907,7 @@ function pvMount(root, io = PV_HTTP) {
     // the address it holds, it reads the gist, opens its own entry, and moves there as it would on
     // the relay's own `tunnel` message. The gist holds only ciphertext, and the move carries no
     // more than a followed tunnel does: the session or token this page already shows.
-    const PASSKEY = {begin: null, keys: null, invites: null, beacon: null, confirm: false, link: '', error: '', note: '', req: 0, wait: {}};
+    const PASSKEY = {begin: null, keys: null, invites: null, beacon: null, confirm: false, confirmUntil: 0, link: '', error: '', note: '', req: 0, wait: {}};
     let pkHeld = null;
 
     function passkeySupported() {
@@ -60134,36 +60138,52 @@ function pvMount(root, io = PV_HTTP) {
       passkeyRender();
     }
 
-    // A session socket's step-up: one Face ID over the challenge `begin` held, good for a few
-    // minutes of adding, inviting and removing. `again` runs the action that asked for it once
-    // confirmed; an action that opens Face ID itself (passkeyAdd) passes none, since Safari wants a
-    // fresh tap for that, and is tapped again.
+    // A session socket's step-up: one Face ID over the challenge `begin` held, good for one change
+    // (a passkey, an invite, a beacon device, the links file) made within a minute. `again` runs the
+    // action that asked for it once confirmed; an action that opens Face ID itself (passkeyAdd)
+    // passes none, since Safari wants a fresh tap for that, and is tapped again. `say` shows a
+    // message where the action is (remote_rooms.js passes its own); the default is this section.
     function pkConfirmFirst(again) {
-      if (!PASSKEY.confirm) return false;
-      const begin = PASSKEY.begin;
-      if (!begin || !begin.proof || Date.now() - begin.at > 240000) {
-        PASSKEY.error = 'Getting ready to confirm. Tap again.';
+      if (PASSKEY.confirmUntil && Date.now() >= PASSKEY.confirmUntil) PASSKEY.confirm = true;
+      return PASSKEY.confirm ? pkStepUp(again) : false;
+    }
+    function pkStepUp(again, say) {
+      say = say || ((text, error) => {
+        if (error) PASSKEY.error = text; else PASSKEY.note = text;
         passkeyRender();
+      });
+      const begin = PASSKEY.begin;
+      if (!begin || !begin.proof || Date.now() - (begin.proofAt || begin.at) > 240000) {
+        say('Getting ready to confirm. Tap again.', true);
         passkeyLoad();
         return true;
       }
+      const socket = ws;
+      let until = 0;
       const proof = begin.proof;
       begin.proof = null;
       navigator.credentials.get({publicKey: {
         challenge: pkBytes(proof), rpId: location.hostname, userVerification: 'required', timeout: 60000,
         allowCredentials: (begin.ids || []).map(id => ({type: 'public-key', id: pkBytes(id)})),
-      }}).then(cred => passkeyAsk({op: 'confirm', proof: {id: cred.id,
-        clientData: pkB64(cred.response.clientDataJSON), authData: pkB64(cred.response.authenticatorData),
-        signature: pkB64(cred.response.signature)}}))
+      }}).then(cred => {
+        if (ws !== socket || socket.readyState !== 1) throw new Error('the relay connection changed; try again');
+        until = Date.now() + 60000;
+        return passkeyAsk({op: 'confirm', proof: {id: cred.id,
+          clientData: pkB64(cred.response.clientDataJSON), authData: pkB64(cred.response.authenticatorData),
+          signature: pkB64(cred.response.signature)}});
+      })
         .then(m => {
-          if (m.ok && again) { again(); return; }
-          PASSKEY.note = m.ok ? 'Confirmed for five minutes. Tap what you wanted again.' : '';
-          passkeyRender();
+          if (ws !== socket || socket.readyState !== 1) throw new Error('the relay connection changed; try again');
+          // The relay hands the next challenge with a confirmation, so the next change needs no begin.
+          if (m.ok && m.proof && PASSKEY.begin) Object.assign(PASSKEY.begin, {proof: m.proof, proofAt: Date.now()});
+          if (m.ok) PASSKEY.confirmUntil = until;
+          if (m.ok && again) { again(); PASSKEY.confirm = true; return; }
+          if (!m.ok) { say(m.error || 'Could not confirm.', true); passkeyLoad(); return; }
+          say('Confirmed. Tap what you wanted again within a minute.');
         })
         .catch(e => {
-          PASSKEY.error = e && e.name === 'NotAllowedError' ? 'Cancelled, or the page needs another tap.'
-            : 'Could not confirm: ' + (e && e.message || e);
-          passkeyRender();
+          say(e && e.name === 'NotAllowedError' ? 'Cancelled, or the page needs another tap.'
+            : 'Could not confirm: ' + (e && e.message || e), true);
           passkeyLoad();
         });
       return true;
@@ -60201,7 +60221,11 @@ function pvMount(root, io = PV_HTTP) {
       if (!begin || Date.now() - begin.at > 240000) {
         PASSKEY.note = 'Getting ready…';
         passkeyRender();
-        passkeyAsk({op: 'begin'}).then(m => { PASSKEY.begin = {...m, at: Date.now()}; pkCreate(PASSKEY.begin); })
+        passkeyAsk({op: 'begin'}).then(m => {
+          PASSKEY.begin = {...m, at: Date.now()};
+          PASSKEY.note = 'Ready. Tap Add passkey again.';
+          passkeyRender();
+        })
           .catch(e => { PASSKEY.error = e.message; passkeyRender(); });
         return;
       }
@@ -60402,6 +60426,7 @@ function pvMount(root, io = PV_HTTP) {
       PASSKEY.invites = null;
       PASSKEY.beacon = null;
       PASSKEY.confirm = false;
+      PASSKEY.confirmUntil = 0;
       PASSKEY.link = '';
       PASSKEY.wait = {};
     }
