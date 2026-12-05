@@ -71,7 +71,7 @@
   <meta name="theme-color" content="#1a1b26">
   <!-- Stamped by scripts/build.py, exactly as the other two pages' are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-04 18:39 41f59165">
+  <meta name="app-built" content="2026-12-04 21:25 64c25920">
   <!-- Settings' background tint, before first paint; src/app_tint.css draws it. -->
   <script>
     try {
@@ -12049,8 +12049,11 @@ function convWebModeOf(conv) {
       };
       // Re-announcing the push subscription here rather than only at subscribe time is what makes
       // it survive the socket being down at the wrong moment — on a phone that is most of the time.
+      let opened = false;
       socket.onopen = () => {
         if (ws !== socket) return;
+        opened = true;
+        if (typeof beaconOpened === 'function') beaconOpened();
         setStatus('connected');
         if (window.cue) cue('ready');
         // Not from another machine's room opened here (storage_ns.js): this page's own socket
@@ -12082,6 +12085,8 @@ function convWebModeOf(conv) {
         // A relay that refused this page will refuse it again in three seconds; only a reload
         // brings a page it will talk to.
         if (!wsOutdated) setTimeout(connect, 3000);
+        // Never reached the address this page holds: the tunnel may have moved while it was away.
+        if (!opened && typeof beaconFind === 'function') beaconFind();
       };
       socket.onerror = () => { if (ws === socket) setStatus('disconnected'); };
       socket.onmessage = (e) => {
@@ -12896,12 +12901,13 @@ function convWebModeOf(conv) {
     const inHash = h.has('relay') || h.has('token') || h.has('invite');
     const credentials = inHash ? h : q;
     const urlRelay = credentials.get('relay');
-    if (urlRelay && /^wss?:\/\/[^\s]+$/i.test(urlRelay)) localStorage.setItem('herdr_relay_url', urlRelay);
+    const validRelay = urlRelay && /^wss?:\/\/[^\s]+$/i.test(urlRelay);
+    if (validRelay) localStorage.setItem('herdr_relay_url', urlRelay);
     const urlToken = credentials.get('token');
     if (urlToken) localStorage.setItem('herdr_relay_token', urlToken);
     // A passkey invite (passkey.js): one device, once, so it lives in this tab alone.
     const urlInvite = inHash ? h.get('invite') : '';
-    if (urlInvite && urlRelay && /^[\w-]{8,64}$/.test(urlInvite)) {
+    if (urlInvite && validRelay && /^[\w-]{8,64}$/.test(urlInvite)) {
       try { sessionStorage.setItem('herdr_invite', JSON.stringify({url: urlRelay, code: urlInvite})); } catch (e) { /* private mode */ }
     }
     // Both are credentials in a URL: they persist in the address bar, in history, and in any

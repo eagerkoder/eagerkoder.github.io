@@ -11,7 +11,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-04 18:39 41f59165">
+  <meta name="app-built" content="2026-12-04 21:25 64c25920">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -19046,12 +19046,13 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
     const inHash = h.has('relay') || h.has('token') || h.has('invite');
     const credentials = inHash ? h : q;
     const urlRelay = credentials.get('relay');
-    if (urlRelay && /^wss?:\/\/[^\s]+$/i.test(urlRelay)) localStorage.setItem('herdr_relay_url', urlRelay);
+    const validRelay = urlRelay && /^wss?:\/\/[^\s]+$/i.test(urlRelay);
+    if (validRelay) localStorage.setItem('herdr_relay_url', urlRelay);
     const urlToken = credentials.get('token');
     if (urlToken) localStorage.setItem('herdr_relay_token', urlToken);
     // A passkey invite (passkey.js): one device, once, so it lives in this tab alone.
     const urlInvite = inHash ? h.get('invite') : '';
-    if (urlInvite && urlRelay && /^[\w-]{8,64}$/.test(urlInvite)) {
+    if (urlInvite && validRelay && /^[\w-]{8,64}$/.test(urlInvite)) {
       try { sessionStorage.setItem('herdr_invite', JSON.stringify({url: urlRelay, code: urlInvite})); } catch (e) { /* private mode */ }
     }
     // Both are credentials in a URL: they persist in the address bar, in history, and in any
@@ -20689,8 +20690,11 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
       };
       // Re-announcing the push subscription here rather than only at subscribe time is what makes
       // it survive the socket being down at the wrong moment — on a phone that is most of the time.
+      let opened = false;
       socket.onopen = () => {
         if (ws !== socket) return;
+        opened = true;
+        if (typeof beaconOpened === 'function') beaconOpened();
         setStatus('connected');
         if (window.cue) cue('ready');
         // Not from another machine's room opened here (storage_ns.js): this page's own socket
@@ -20722,6 +20726,8 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
         // A relay that refused this page will refuse it again in three seconds; only a reload
         // brings a page it will talk to.
         if (!wsOutdated) setTimeout(connect, 3000);
+        // Never reached the address this page holds: the tunnel may have moved while it was away.
+        if (!opened && typeof beaconFind === 'function') beaconFind();
       };
       socket.onerror = () => { if (ws === socket) setStatus('disconnected'); };
       socket.onmessage = (e) => {
@@ -59884,7 +59890,13 @@ function pvMount(root, io = PV_HTTP) {
     //
     // A socket let in by a session confirms with the passkey (PASSKEY.confirm) before it adds,
     // invites or removes; `begin` holds the confirmation challenge for the tap.
-    const PASSKEY = {begin: null, keys: null, invites: null, confirm: false, link: '', error: '', note: '', req: 0, wait: {}};
+    //
+    // The beacon (relay/beacon.py): a device signed in here may take a where-key. On every tunnel
+    // move the relay seals the new addresses for it into a secret gist; when this page cannot reach
+    // the address it holds, it reads the gist, opens its own entry, and moves there as it would on
+    // the relay's own `tunnel` message. The gist holds only ciphertext, and the move carries no
+    // more than a followed tunnel does: the session or token this page already shows.
+    const PASSKEY = {begin: null, keys: null, invites: null, beacon: null, confirm: false, link: '', error: '', note: '', req: 0, wait: {}};
     let pkHeld = null;
 
     function passkeySupported() {
@@ -59929,15 +59941,16 @@ function pvMount(root, io = PV_HTTP) {
       if (pkHeld && pkHeld.url === url && pkHeld.sock.readyState <= 1
           && (!pkHeld.msg || Date.now() - pkHeld.at < 240000)) return pkHeld;
       if (pkHeld) pkHeld.sock.close();
-      let address;
+      let sock;
       try {
         const u = new URL(url);
+        if (!['ws:', 'wss:'].includes(u.protocol)) return null;
         u.pathname = '/passkey';
         u.search = '';
-        address = u.href;
+        sock = new WebSocket(u.href);
       } catch (e) { return null; }
       const invite = pkInvite();
-      const held = {url, sock: new WebSocket(address), msg: null, go: false,
+      const held = {url, sock, msg: null, go: false,
                     invite: invite && invite.url === url ? invite.code : ''};
       pkHeld = held;
       held.sock.onmessage = e => {
@@ -60008,6 +60021,11 @@ function pvMount(root, io = PV_HTTP) {
       }).catch(e => {
         held.busy = false;
         if (held !== pkHeld) return;
+        if (e && e.name === 'InvalidStateError') {
+          held.sock.close();
+          pkHeld = null;
+          pkInviteDone();
+        }
         pkNote(e && e.name === 'NotAllowedError' ? 'Cancelled, or the page needs another tap. Tap the button again.'
           : e && e.name === 'InvalidStateError' ? 'This device already has a passkey for this relay. Sign in with it instead.'
           : 'Could not add a passkey: ' + (e && e.message || e), true);
@@ -60060,7 +60078,8 @@ function pvMount(root, io = PV_HTTP) {
       held.sock.close();
       if (held !== pkHeld || pkSignInUrl() !== held.url) return;
       pkHeld = null;
-      if (held.invite) pkInviteDone();
+      pkRenderSignIn();
+      if (held.invite && msg.ok) pkInviteDone();
       if (!msg.ok) { pkNote('The relay refused: ' + (msg.error || 'unknown reason') + '.', true); return; }
       localStorage.removeItem('herdr_relay_token');
       document.getElementById('relayToken').value = '';
@@ -60101,6 +60120,7 @@ function pvMount(root, io = PV_HTTP) {
       delete PASSKEY.wait[msg.req];
       if (msg.keys) PASSKEY.keys = msg.keys;
       if (msg.invites) PASSKEY.invites = msg.invites;
+      if (msg.beacon) PASSKEY.beacon = msg.beacon;
       if ('confirm' in msg) PASSKEY.confirm = !!msg.confirm;
       PASSKEY.error = msg.ok === false ? msg.error || 'The relay refused.' : '';
       if (done) done(msg);
@@ -60217,6 +60237,97 @@ function pvMount(root, io = PV_HTTP) {
       passkeyAsk({op: 'remove', id}).catch(e => { PASSKEY.error = e.message; passkeyRender(); });
     }
 
+    // --- the beacon ---
+
+    function beaconHeld() {
+      try {
+        const b = JSON.parse(localStorage.getItem('herdr_beacon') || 'null');
+        return b && b.gist && b.file && b.id && b.key ? b : null;
+      } catch (e) { return null; }
+    }
+
+    function passkeyBeaconAdd() {
+      if (pkConfirmFirst()) return;
+      PASSKEY.note = '';
+      const info = typeof tunnelInfo !== 'undefined' ? tunnelInfo : null;
+      if (!info || !info.providers.length) {
+        PASSKEY.error = 'This relay told this page of no tunnel, so there is nothing to follow.';
+        passkeyRender();
+        return;
+      }
+      passkeyAsk({op: 'beacon_add', name: pkDevice()}).then(m => {
+        if (!m.ok || !m.where) return;
+        const old = beaconHeld();
+        localStorage.setItem('herdr_beacon', JSON.stringify({...m.where, providers: info.providers, domain: info.domain, t: 0}));
+        PASSKEY.note = 'This device will find ' + (m.where.machine || 'this relay') + ' after a tunnel move.';
+        // A key this device held before is no use now; the relay stops sealing for it.
+        if (old && old.id !== m.where.id) passkeyAsk({op: 'beacon_remove', id: old.id}).catch(() => {});
+        passkeyRender();
+      }).catch(e => { PASSKEY.error = e.message; passkeyRender(); });
+    }
+
+    function passkeyBeaconRemove(id) {
+      if (pkConfirmFirst()) return;
+      PASSKEY.note = '';
+      passkeyAsk({op: 'beacon_remove', id}).then(m => {
+        const b = beaconHeld();
+        if (m.ok && b && b.id === id) localStorage.removeItem('herdr_beacon');
+        passkeyRender();
+      }).catch(e => { PASSKEY.error = e.message; passkeyRender(); });
+    }
+
+    // Read the gist after a connection that never opened. Backs off from a minute to fifteen,
+    // and starts over once a socket opens: GitHub lets a browser read 60 times an hour.
+    let beaconNext = 0, beaconWait = 60000;
+    function beaconOpened() { beaconNext = 0; beaconWait = 60000; }
+
+    async function beaconFind() {
+      const b = beaconHeld();
+      if (!b || window.STORAGE_NS || typeof crypto === 'undefined' || !crypto.subtle || Date.now() < beaconNext) return;
+      beaconNext = Date.now() + beaconWait;
+      beaconWait = Math.min(beaconWait * 2, 900000);
+      const from = localStorage.getItem('herdr_relay_url') || '';
+      try {
+        const r = await fetch('https://api.github.com/gists/' + encodeURIComponent(b.gist),
+          {cache: 'no-store', headers: {Accept: 'application/vnd.github+json'}});
+        if (!r.ok) return;
+        const f = ((await r.json()).files || {})[b.file];
+        if (!f) return;
+        const text = f.truncated ? await (await fetch(f.raw_url, {cache: 'no-store'})).text() : f.content;
+        const sealed = (JSON.parse(text).devices || {})[b.id];
+        if (typeof sealed !== 'string') return;
+        const bytes = pkBytes(sealed);
+        const key = await crypto.subtle.importKey('raw', pkBytes(b.key), 'AES-GCM', false, ['decrypt']);
+        const plain = await crypto.subtle.decrypt({name: 'AES-GCM', iv: bytes.slice(0, 12),
+          additionalData: new TextEncoder().encode('herdr-where-v1\n' + b.id)}, key, bytes.slice(12));
+        const doc = JSON.parse(new TextDecoder().decode(plain));
+        // Never back to an older map: a quick tunnel's old name may be someone else's by now.
+        if (!(doc.t >= (b.t || 0))) return;
+        const now = validTunnels(doc.tunnels, b.providers, b.domain);
+        localStorage.setItem('herdr_beacon', JSON.stringify({...b, t: doc.t}));
+        if ((localStorage.getItem('herdr_relay_url') || '') !== from) return;
+        const on = b.providers.find(p => { const re = tunnelPattern(p, b.domain); return re && re.test(from); });
+        if (!on || now[on] === from) return;
+        const pref = localStorage.getItem('herdr_tunnel_provider');
+        const to = now[on] || (b.providers.includes(pref) && now[pref]) || b.providers.map(p => now[p]).find(Boolean);
+        if (to && to !== from) moveRelayTo(to, 'Found the new tunnel address — reconnecting…');
+      } catch (e) { /* offline, or not this device's entry: try again later */ }
+    }
+
+    function beaconRender(esc) {
+      const bc = PASSKEY.beacon;
+      if (!bc) return '';
+      const mine = beaconHeld();
+      const rows = (bc.devices || []).map(d => `<li class="passkey-row"><span>${esc(d.name)}${mine && mine.id === d.id ? ' (this device)' : ''}
+          <span class="passkey-meta">· added ${esc(new Date(d.added * 1000).toLocaleDateString())}</span></span>
+          <button type="button" class="notify-btn" data-id="${esc(d.id)}" onclick="passkeyBeaconRemove(this.dataset.id)"
+            aria-label="Stop finding the relay for ${esc(d.name)}">Remove</button></li>`).join('');
+      return `<div class="hint">${bc.on ? 'Find this relay after a tunnel move: the new address is sealed for each device below in a secret gist, readable by that device alone.'
+          : 'Finding this relay after a tunnel move is off: set HERDR_BEACON_GIST and HERDR_BEACON_TOKEN on the machine.'}</div>
+        ${rows ? `<ul class="passkey-list" aria-label="Devices that find this relay">${rows}</ul>` : ''}
+        ${bc.on ? `<div class="notify-actions"><button type="button" class="notify-btn" onclick="passkeyBeaconAdd()">${mine && (bc.devices || []).some(d => d.id === mine.id) ? 'Renew this device' : 'Find it from this device'}</button></div>` : ''}`;
+    }
+
     function pkRenderSignIn() {
       const btn = document.getElementById('passkeySignIn');
       if (!btn) return;
@@ -60257,6 +60368,7 @@ function pvMount(root, io = PV_HTTP) {
           <button type="button" class="notify-btn" onclick="passkeyAdd()" ${connected ? '' : 'disabled'}>Add passkey</button>
           <button type="button" class="notify-btn" onclick="passkeyInvite()" ${connected ? '' : 'disabled'}>Invite a device</button>
         </div>
+        ${connected ? beaconRender(esc) : ''}
         ${PASSKEY.link ? `<div class="passkey-invite"><input class="passkey-link" readonly aria-label="Invite link" value="${esc(PASSKEY.link)}" onfocus="this.select()">
           <button type="button" class="notify-btn" onclick="passkeyInviteShare()">${navigator.share ? 'Share' : 'Copy'}</button></div>` : ''}
         ${PASSKEY.error ? `<div class="hint notify-error" role="alert">${esc(PASSKEY.error)}</div>`
@@ -60268,6 +60380,7 @@ function pvMount(root, io = PV_HTTP) {
       PASSKEY.begin = null;
       PASSKEY.keys = null;
       PASSKEY.invites = null;
+      PASSKEY.beacon = null;
       PASSKEY.confirm = false;
       PASSKEY.link = '';
       PASSKEY.wait = {};
