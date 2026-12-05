@@ -11,7 +11,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-04 21:25 64c25920">
+  <meta name="app-built" content="2026-12-05 07:11 91b125d6">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -60128,8 +60128,10 @@ function pvMount(root, io = PV_HTTP) {
     }
 
     // A session socket's step-up: one Face ID over the challenge `begin` held, good for a few
-    // minutes of adding, inviting and removing. The action that asked for it is tapped again.
-    function pkConfirmFirst() {
+    // minutes of adding, inviting and removing. `again` runs the action that asked for it once
+    // confirmed; an action that opens Face ID itself (passkeyAdd) passes none, since Safari wants a
+    // fresh tap for that, and is tapped again.
+    function pkConfirmFirst(again) {
       if (!PASSKEY.confirm) return false;
       const begin = PASSKEY.begin;
       if (!begin || !begin.proof || Date.now() - begin.at > 240000) {
@@ -60146,7 +60148,11 @@ function pvMount(root, io = PV_HTTP) {
       }}).then(cred => passkeyAsk({op: 'confirm', proof: {id: cred.id,
         clientData: pkB64(cred.response.clientDataJSON), authData: pkB64(cred.response.authenticatorData),
         signature: pkB64(cred.response.signature)}}))
-        .then(m => { PASSKEY.note = m.ok ? 'Confirmed for five minutes. Tap what you wanted again.' : ''; passkeyRender(); })
+        .then(m => {
+          if (m.ok && again) { again(); return; }
+          PASSKEY.note = m.ok ? 'Confirmed for five minutes. Tap what you wanted again.' : '';
+          passkeyRender();
+        })
         .catch(e => {
           PASSKEY.error = e && e.name === 'NotAllowedError' ? 'Cancelled, or the page needs another tap.'
             : 'Could not confirm: ' + (e && e.message || e);
@@ -60157,7 +60163,7 @@ function pvMount(root, io = PV_HTTP) {
     }
 
     function passkeyInvite() {
-      if (pkConfirmFirst()) return;
+      if (pkConfirmFirst(passkeyInvite)) return;
       PASSKEY.note = '';
       passkeyAsk({op: 'invite'}).then(m => {
         if (!m.ok) return;
@@ -60175,7 +60181,7 @@ function pvMount(root, io = PV_HTTP) {
     }
 
     function passkeyInviteCancel(id) {
-      if (pkConfirmFirst()) return;
+      if (pkConfirmFirst(() => passkeyInviteCancel(id))) return;
       PASSKEY.note = '';
       PASSKEY.link = '';
       passkeyAsk({op: 'invite_cancel', id}).catch(e => { PASSKEY.error = e.message; passkeyRender(); });
@@ -60232,7 +60238,7 @@ function pvMount(root, io = PV_HTTP) {
     }
 
     function passkeyRemove(id) {
-      if (pkConfirmFirst()) return;
+      if (pkConfirmFirst(() => passkeyRemove(id))) return;
       PASSKEY.note = '';
       passkeyAsk({op: 'remove', id}).catch(e => { PASSKEY.error = e.message; passkeyRender(); });
     }
@@ -60247,7 +60253,7 @@ function pvMount(root, io = PV_HTTP) {
     }
 
     function passkeyBeaconAdd() {
-      if (pkConfirmFirst()) return;
+      if (pkConfirmFirst(passkeyBeaconAdd)) return;
       PASSKEY.note = '';
       const info = typeof tunnelInfo !== 'undefined' ? tunnelInfo : null;
       if (!info || !info.providers.length) {
@@ -60267,7 +60273,7 @@ function pvMount(root, io = PV_HTTP) {
     }
 
     function passkeyBeaconRemove(id) {
-      if (pkConfirmFirst()) return;
+      if (pkConfirmFirst(() => passkeyBeaconRemove(id))) return;
       PASSKEY.note = '';
       passkeyAsk({op: 'beacon_remove', id}).then(m => {
         const b = beaconHeld();
