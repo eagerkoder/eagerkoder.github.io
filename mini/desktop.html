@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#1a1d22">
   <!-- Stamped by scripts/build.py, exactly as index.html's are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-05 07:11 91b125d6">
+  <meta name="app-built" content="2026-12-05 07:35 e06dcf51">
   <script>
     // A storage namespace for this page, from `?ns=<name>`: another machine's room opened here
     // through this relay (`remote_rooms.js`) is this same app at this same origin, talking to that
@@ -21351,6 +21351,7 @@ convApplyTint();
         d.style.background = color;
         d.title = label;
       });
+      if (typeof pkRenderSignIn === 'function') pkRenderSignIn();
       // The desktop machine bar says it in a word, in the same colour.
       document.querySelectorAll('.conn-tag').forEach(t => {
         t.textContent = s === 'connected' ? 'live' : s === 'connecting' ? 'connecting' : 'offline';
@@ -48066,7 +48067,14 @@ function pvMount(root, io = PV_HTTP) {
       if (!btn) return;
       btn.hidden = !passkeySupported();
       const m = pkHeld && pkHeld.invite && pkHeld.create;
-      btn.textContent = m ? 'Add a passkey for ' + (m.machine || 'this relay') : 'Sign in with passkey';
+      // Signed in says the session is live, not that the relay answers: the socket's state rides
+      // beside it. A tap still signs in again, for a fresh 24 hours.
+      const s = passkeySession();
+      const using = !m && s && s.url === localStorage.getItem('herdr_relay_url') && !localStorage.getItem('herdr_relay_token');
+      const state = typeof ws !== 'undefined' && ws ? ['connecting', 'connected'][ws.readyState] || 'offline' : 'offline';
+      btn.textContent = m ? 'Add a passkey for ' + (m.machine || 'this relay')
+        : using ? 'Signed in with passkey · ' + state : 'Sign in with passkey';
+      btn.title = using ? 'Session until ' + new Date(s.exp * 1000).toLocaleString() + '. Tap to sign in again.' : '';
     }
 
     function passkeyRender() {
