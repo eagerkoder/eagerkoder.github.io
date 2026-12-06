@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#1a1d22">
   <!-- Stamped by scripts/build.py, exactly as index.html's are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-05 22:08 a2b3b02d">
+  <meta name="app-built" content="2026-12-06 13:17 3a92d424">
   <script>
     // A storage namespace for this page, from `?ns=<name>`: another machine's room opened here
     // through this relay (`remote_rooms.js`) is this same app at this same origin, talking to that
@@ -9618,16 +9618,20 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
 .cmd-table tr[data-focus="1"] { box-shadow: inset 3px 0 0 var(--accent); }
 .cmd-task[data-focus="1"] { padding-left: 0.5em; }
 
-/* In flight: what is moving now across the phases, above whichever view is showing. Never greyed
-   by Focus, which is about the plan's phase; this is about the work. One line per slice, so a
-   phone shows the id, the phase and the age whatever the slice's name. */
+/* In flight: what is moving now across the phases, right above what Focus marks (at the top
+   when Focus is off). Never greyed by Focus, and in its own colour, not Focus's blue: Focus is the
+   plan's phase, this is the work. One line per slice, so a phone shows the id, the phase and the
+   age whatever the slice's name. */
 .cmd-inflight {
   margin: 0 0 0.8em;
   border: 1px solid var(--term-border);
-  border-left: 3px solid var(--accent);
+  border-left: 3px solid var(--term-str);
   border-radius: var(--radius-md);
-  background: var(--term-bg);
+  background: color-mix(in srgb, var(--term-str) 7%, var(--term-bg));
+  scroll-margin-top: 3.2em;
 }
+.cmd-pf-tree > .cmd-inflight { margin: 0; }
+.cmd-pf-md > .cmd-inflight { margin: 0.8em 0; }
 .cmd-inflight > summary {
   display: flex;
   align-items: center;
@@ -9640,8 +9644,15 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
 .cmd-inflight > summary { list-style: none; }
 .cmd-inflight[open] > summary { border-bottom: 1px solid var(--term-border); }
 .cmd-inflight[open] .cmd-tree-caret { transform: rotate(90deg); }
+.cmd-inflight > summary { color: var(--term-str); flex-wrap: wrap; }
 .cmd-inflight-n { color: var(--term-dim); font-weight: 400; }
-.cmd-inflight-rows { margin: 0; padding: 0.25em 0; list-style: none; }
+/* Doubled class: the Text view's Markdown indents every list under it. */
+.cmd-inflight .cmd-inflight-groups,
+.cmd-inflight .cmd-inflight-rows { margin: 0; padding: 0; list-style: none; }
+.cmd-inflight .cmd-inflight-groups { padding: 0.15em 0 0.3em; }
+.cmd-inflight-label { display: block; padding: 0.35em 0.7em 0.1em; color: var(--term-dim);
+  font-size: 0.8em; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
+.cmd-inflight-more { padding: 0.15em 0.7em 0.15em 2.4em; color: var(--term-dim); font-size: 0.9em; }
 .cmd-inflight-row {
   display: flex;
   align-items: center;
@@ -9664,6 +9675,14 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
 .cmd-inflight-age { flex: none; color: var(--term-dim); font-size: 0.9em; }
 .cmd-inflight-phase { flex-shrink: 1; min-width: 0; max-width: 35%; overflow: hidden;
   white-space: nowrap; text-overflow: ellipsis; }
+
+/* In the Table, a row of its own: no stripe or hover, and held to the visible width at the left
+   edge however wide the table is. */
+.cmd-table-wrap { container-type: inline-size; }
+.cmd-table tbody tr.cmd-inflight-tr,
+.cmd-table tbody tr.cmd-inflight-tr:hover { background: none; }
+.cmd-table td:has(> .cmd-inflight) { padding: 0.5em 0; }
+.cmd-inflight-tr .cmd-inflight { position: sticky; left: 0; max-width: 100cqi; margin: 0; }
 
 /* Where an In flight row lands in the Tree, for a moment. */
 .cmd-task.cmd-flash { background: color-mix(in srgb, var(--accent) 22%, transparent); border-radius: 3px; outline: none; }
@@ -49730,22 +49749,37 @@ function pvMount(root, io = PV_HTTP) {
       return out;
     }
 
-    // In flight: what is moving now, wherever in the file it lives, beside Focus, which is the
-    // plan's phase. Every slice the file marks doing, and every one it marks done whose newest
-    // recorded verb is `done` within a day. The file's checkbox is the status; `recent` (the map's
-    // history, from the relay) only dates and orders: newest first, then undated in file order.
+    // In flight: what is moving now, wherever in the file it lives, drawn right above what Focus
+    // marks. Three groups, all read from what the file and its history already hold, so no agent
+    // writes anything more for it:
+    //   doing — every slice the file marks doing;
+    //   done  — every one it marks done whose newest recorded verb is `done` within a day;
+    //   next  — todo slices the map suggests: an impl plan linked, added by the CLI within a day,
+    //           or among the first three still to do in the phase under way. A hint, not a queue.
+    // The file's checkbox is the status; `recent` (the map's history, from the relay) only dates
+    // and orders: doing and done newest first, then undated in file order; next in file order,
+    // at most CMD_INFLIGHT_NEXT drawn and `more` the rest.
     const CMD_INFLIGHT_DAY = 24 * 60 * 60 * 1000;
+    const CMD_INFLIGHT_NEXT = 8;
     function cmdInFlight(doc, recent, now) {
-      const rows = [];
+      const doing = [], done = [], next = [];
+      const under = cmdFocusPhase(doc);
+      const phase = under ? doc.phases.find(p => p.id === under) : null;
+      const first = new Set(phase ? phase.tasks.filter(t => t.status === 'todo').slice(0, 3) : []);
       const all = doc.phases.flatMap(p => p.tasks.map(t => [t, p.id || p.name]))
         .concat(doc.backlog.map(t => [t, 'Backlog']));
       all.forEach(([t, label], i) => {
         const ev = recent && Object.prototype.hasOwnProperty.call(recent, t.id) ? recent[t.id] : null;
         const at = Array.isArray(ev) && Number.isFinite(ev[1]) && ev[1] <= now ? ev[1] : null;
-        const fresh = at !== null && ev[0] === 'done' && now - at < CMD_INFLIGHT_DAY;
-        if (t.status === 'doing' || (t.status === 'done' && fresh)) rows.push({task: t, label, at, i});
+        const fresh = kind => at !== null && ev[0] === kind && now - at < CMD_INFLIGHT_DAY;
+        const row = {task: t, label, at, i};
+        if (t.status === 'doing') doing.push(row);
+        else if (t.status === 'done' && fresh('done')) done.push(row);
+        else if (t.status === 'todo' && (t.plan || fresh('added') || first.has(t))) next.push(row);
       });
-      return rows.sort((a, b) => (a.at === null) - (b.at === null) || (b.at || 0) - (a.at || 0) || a.i - b.i);
+      const newest = (a, b) => (a.at === null) - (b.at === null) || (b.at || 0) - (a.at || 0) || a.i - b.i;
+      return {doing: doing.sort(newest), done: done.sort(newest), next: next.slice(0, CMD_INFLIGHT_NEXT),
+        more: Math.max(0, next.length - CMD_INFLIGHT_NEXT)};
     }
 
     // A `project` tab's key: a Project id for its PROJECT.md, or `["<id>", "<path>"]` for a document
@@ -49924,8 +49958,12 @@ function pvMount(root, io = PV_HTTP) {
     function cmdPfScrollToFocus(source) {
       const body = source || document.querySelector(`.mock-pane[data-col="${typeof deskFocus === 'undefined' ? 0 : deskFocus}"] .desk-pane-body`);
       const pf = body && body.querySelector('.cmd-pf[data-focus-mode]');
-      const el = pf && pf.querySelector('[data-focus="1"]');
+      // In flight, where it sits right above the focus, comes first in the page and is the target.
+      const el = pf && pf.querySelector('[data-focus-lead="1"], [data-focus="1"]');
       if (!el) return;
+      // A Table panned sideways would hide the block; Focus brings it back to the left edge.
+      const wrap = el.closest('.cmd-table-wrap');
+      if (wrap) wrap.scrollLeft = 0;
       body.scrollTop += el.getBoundingClientRect().top - body.getBoundingClientRect().top
         - pf.querySelector('.cmd-pf-head').getBoundingClientRect().height;
     }
@@ -50107,18 +50145,26 @@ function pvMount(root, io = PV_HTTP) {
         + '</span></li>';
     }
 
-    function cmdRoadmapHtml(text, pid, focus) {
+    function cmdRoadmapHtml(text, pid, focus, lead) {
       const parsed = cmdParseProjectFile(text);
       const map = cmdRoadmap(parsed);
       const under = cmdFocusPhase(parsed);
       const mentions = cmdMentions(typeof cmdSessions !== 'undefined' ? cmdSessions : [], pid);
       const task = t => cmdTaskHtml(t, mentions, pid, cmdFocusAttr(focus === undefined ? null : focus, t.phase));
       if (!map.categories.length && !map.loose.length) {
-        return '<p class="desk-empty">No roadmap in this file yet. The Roadmap view reads '
+        return (lead || '') + '<p class="desk-empty">No roadmap in this file yet. The Roadmap view reads '
           + '<code>## Roadmap</code> and the tasks under <code>## Phases</code>.</p>';
       }
+      // In flight goes right above the first feature, or the featureless list, holding a slice
+      // Focus marks; with none, at the top.
+      let placed = !lead;
+      const before = tasks => {
+        if (placed || !tasks.some(t => t.phase === focus)) return '';
+        placed = true;
+        return lead;
+      };
       // Auto opens a feature with a slice in the phase under way.
-      const feature = f => `<details class="cmd-feature"`
+      const feature = f => before(f.tasks) + `<details class="cmd-feature"`
         + cmdFoldAttrs(JSON.stringify(['feature', pid, f.id]), !!under && f.tasks.some(t => t.phase === under)) + '>'
         + `<summary><span class="cmd-feature-id">${escapeHtml(f.id)}</span>`
         + `<span class="cmd-feature-name">${escapeHtml(f.name)}</span>`
@@ -50130,11 +50176,12 @@ function pvMount(root, io = PV_HTTP) {
           + `<span class="cmd-task-phase">${escapeHtml(c.phase)}</span>`
           + `<span class="cmd-task-text">${c.count} ${escapeHtml(c.unit)}, legacy summary</span></li>`).join('')
         + f.tasks.map(task).join('') + '</ul></details>';
-      return map.categories.map(c => '<section class="cmd-category">'
+      const html = map.categories.map(c => '<section class="cmd-category">'
         + (c.name ? `<h3>${escapeHtml(c.name)}</h3>` : '') + c.features.map(feature).join('')
         + '</section>').join('')
         + (map.loose.length ? '<section class="cmd-category"><h3>No feature on the roadmap</h3>'
-          + `<ul class="cmd-tasks">${map.loose.map(task).join('')}</ul></section>` : '');
+          + before(map.loose) + `<ul class="cmd-tasks">${map.loose.map(task).join('')}</ul></section>` : '');
+      return (placed ? '' : lead) + html;
     }
 
     // A fold's `open`, what the mode alone would draw, and the hand-turn note.
@@ -50161,7 +50208,7 @@ function pvMount(root, io = PV_HTTP) {
 
     // Tree: a fold per phase, its slices under it, the Backlog last. A finished, collapsed phase is
     // one line saying how many it held.
-    function cmdTreeHtml(doc, pid, focus) {
+    function cmdTreeHtml(doc, pid, focus, lead) {
       const mentions = cmdMentions(typeof cmdSessions !== 'undefined' ? cmdSessions : [], pid);
       const under = cmdFocusPhase(doc);
       // Auto opens the phase under way and nothing else.
@@ -50183,14 +50230,17 @@ function pvMount(root, io = PV_HTTP) {
       };
       const phases = doc.phases.map(p => node(p.id, p.name, p.tasks, p.collapsed && !p.tasks.length, p.total));
       if (doc.backlog.length) phases.push(node('backlog', 'Backlog', doc.backlog, false, 0));
-      return phases.length ? `<div class="cmd-pf-tree">${phases.join('')}</div>`
-        : '<p class="desk-empty">No phases in this file yet.</p>';
+      if (!phases.length) return (lead || '') + '<p class="desk-empty">No phases in this file yet.</p>';
+      // In flight right above the focus phase; at the top when no phase is focused.
+      const at = lead ? doc.phases.findIndex(p => p.id && p.id === focus) : -1;
+      if (lead) phases.splice(Math.max(at, 0), 0, lead);
+      return `<div class="cmd-pf-tree">${phases.join('')}</div>`;
     }
 
     // Table: every slice as one row, in file order, the Backlog last.
-    function cmdTableHtml(doc, pid, focus) {
+    function cmdTableHtml(doc, pid, focus, lead) {
       const tasks = doc.phases.flatMap(p => p.tasks).concat(doc.backlog);
-      if (!tasks.length) return '<p class="desk-empty">No slices in this file yet.</p>';
+      if (!tasks.length) return (lead || '') + '<p class="desk-empty">No slices in this file yet.</p>';
       const mentions = cmdMentions(typeof cmdSessions !== 'undefined' ? cmdSessions : [], pid);
       const row = t => `<tr data-status="${t.status}"${cmdFocusAttr(focus, t.phase)}>`
         + `<td>${cmdMark(t.status)}</td>`
@@ -50202,25 +50252,38 @@ function pvMount(root, io = PV_HTTP) {
         + '</td>'
         + `<td class="cmd-table-links">${t.plan ? cmdDocChip(pid, t.plan, true) : ''}`
         + (t.see || []).map(x => cmdDocChip(pid, x)).join('') + '</td></tr>';
-      return '<div class="cmd-table-wrap"><table class="cmd-table"><thead><tr>'
+      // In flight as one full-width row right above the first focus row; at the top without one.
+      const at = lead && focus ? tasks.findIndex(t => t.phase === focus) : -1;
+      const rows = tasks.map(row);
+      if (at >= 0) rows.splice(at, 0, `<tr class="cmd-inflight-tr"><td colspan="6">${lead}</td></tr>`);
+      return (lead && at < 0 ? lead : '')
+        + '<div class="cmd-table-wrap"><table class="cmd-table"><thead><tr>'
         + '<th aria-label="Status"></th><th>Slice</th><th>Phase</th><th>Features</th><th>What</th><th>Links</th>'
-        + `</tr></thead><tbody>${tasks.map(row).join('')}</tbody></table></div>`;
+        + `</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
     }
 
     // Text: the file as Markdown, a section per phase so focus can grey the others, and the
     // checkboxes Markdown leaves as `[x]` drawn as the other views draw them.
-    function cmdTextHtml(text, focus, pid) {
+    function cmdTextHtml(text, focus, pid, lead) {
       const marks = {' ': 'todo', '~': 'doing', x: 'done', X: 'done', '-': 'dropped'};
-      return cmdTextChunks(text).map(c => {
+      // In flight right above the focus phase's section; at the top without one.
+      let placed = !lead;
+      const html = cmdTextChunks(text).map(c => {
         const html = cmdDocLinks(markdownHtml(c.text), pid, '').replace(/<li>\[([ ~xX-])\]\s*/g,
           (_all, m) => `<li class="cmd-md-task" data-status="${marks[m]}">${cmdMark(marks[m])}`);
-        return c.phase ? `<section class="cmd-md-phase"${cmdFocusAttr(focus, c.phase)}>${html}</section>` : html;
+        if (!c.phase) return html;
+        const here = !placed && c.phase === focus;
+        if (here) placed = true;
+        return (here ? lead : '') + `<section class="cmd-md-phase"${cmdFocusAttr(focus, c.phase)}>${html}</section>`;
       }).join('');
+      return (placed ? '' : lead) + html;
     }
 
-    function cmdInFlightHtml(doc, pid, recent) {
-      const rows = cmdInFlight(doc, recent, Date.now());
-      if (!rows.length) return '';
+    // `lead`: it sits right above what Focus marks, and Focus scrolls to it.
+    function cmdInFlightHtml(doc, pid, recent, lead) {
+      const g = cmdInFlight(doc, recent, Date.now());
+      const nNext = g.next.length + g.more;
+      if (!g.doing.length && !g.done.length && !nNext) return '';
       const key = JSON.stringify(['inflight', pid]);
       const open = cmdFolds.has(key) ? cmdFolds.get(key) : true;
       const row = r => {
@@ -50235,12 +50298,22 @@ function pvMount(root, io = PV_HTTP) {
           + `<span class="cmd-inflight-text">${escapeHtml(t.text)}</span>`
           + `<span class="cmd-inflight-phase" title="${escapeHtml(r.label)}">${escapeHtml(r.label)}</span>${age}</button></li>`;
       };
-      return `<details class="cmd-inflight"${open ? ' open' : ''} data-def="true"`
+      const group = (name, label, rows, extra) => rows.length
+        ? `<li class="cmd-inflight-group" data-group="${name}"><span class="cmd-inflight-label">${label}</span>`
+          + `<ul class="cmd-inflight-rows">${rows.map(row).join('')}${extra || ''}</ul></li>` : '';
+      const counts = [[g.doing.length, 'doing'], [g.done.length, 'done'], [nNext, 'next']]
+        .filter(c => c[0]).map(c => c.join(' ')).join(' · ');
+      return `<details class="cmd-inflight"${open ? ' open' : ''} data-def="true"${lead ? ' data-focus-lead="1"' : ''}`
         + ` ontoggle="cmdFoldNote(${escapeHtml(JSON.stringify(key))},this)">`
-        + '<summary title="Doing now, and done in the last 24h when the map\'s history says when">'
+        + '<summary title="Doing now; done in the last 24h; next by plan link, fresh add or the phase under way.'
+        + ' From the file and its CLI history; not proof an agent is running.">'
         + '<span class="cmd-tree-caret" aria-hidden="true"></span>'
-        + `In flight <span class="cmd-inflight-n">${rows.length}</span></summary>`
-        + `<ul class="cmd-inflight-rows">${rows.map(row).join('')}</ul></details>`;
+        + `In flight <span class="cmd-inflight-n">${counts}</span></summary>`
+        + '<ul class="cmd-inflight-groups">'
+        + group('doing', 'Doing', g.doing) + group('done', 'Done · 24h', g.done)
+        + group('next', 'Up next', g.next,
+          g.more ? `<li class="cmd-inflight-more">+${g.more} more in the Tree</li>` : '')
+        + '</ul></details>';
     }
 
     // A press on an In flight row: that slice in the Tree, its phase open, scrolled to and focused.
@@ -50325,10 +50398,13 @@ function pvMount(root, io = PV_HTTP) {
       } else {
         const doc = cmdParseProjectFile(held.text);
         const focus = focusOn ? cmdFocusPhase(doc) || null : null;
-        body = cmdInFlightHtml(doc, pid, held.recent) + (view === 'roadmap' ? cmdRoadmapHtml(held.text, pid, focus)
-          : view === 'tree' ? cmdTreeHtml(doc, pid, focus)
-            : view === 'table' ? cmdTableHtml(doc, pid, focus)
-              : `<div class="cmd-pf-md">${cmdTextHtml(held.text, focus, pid)}</div>`);
+        // With Focus on, each view puts In flight right above what Focus marks; else at the top.
+        const flight = cmdInFlightHtml(doc, pid, held.recent, !!focus);
+        const lead = focus ? flight : '';
+        body = (focus ? '' : flight) + (view === 'roadmap' ? cmdRoadmapHtml(held.text, pid, focus, lead)
+          : view === 'tree' ? cmdTreeHtml(doc, pid, focus, lead)
+            : view === 'table' ? cmdTableHtml(doc, pid, focus, lead)
+              : `<div class="cmd-pf-md">${cmdTextHtml(held.text, focus, pid, lead)}</div>`);
       }
       return `<div class="cmd-pf" data-view="${view}" data-key="${escapeHtml(pid)}"${focusOn ? ' data-focus-mode="1"' : ''}>`
         + `${head}<div class="cmd-pf-body">${body}</div></div>`;
