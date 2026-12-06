@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#1a1d22">
   <!-- Stamped by scripts/build.py, exactly as index.html's are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-05 09:34 40857e91">
+  <meta name="app-built" content="2026-12-05 18:15 b49ee3a2">
   <script>
     // A storage namespace for this page, from `?ns=<name>`: another machine's room opened here
     // through this relay (`remote_rooms.js`) is this same app at this same origin, talking to that
@@ -47666,6 +47666,8 @@ function pvMount(root, io = PV_HTTP) {
     }
 
     function pkNote(text, bad) {
+      const barNote = document.getElementById('sessionBarNote');
+      if (barNote) barNote.textContent = text || 'Your passkey session has ended.';
       const el = document.getElementById('passkeyNote');
       if (!el) return;
       el.textContent = text;
@@ -47770,11 +47772,13 @@ function pvMount(root, io = PV_HTTP) {
       });
     }
 
-    function passkeySignIn() {
+    // `fromBar`: the session-expired bar's tap, which leaves Settings as it was.
+    function passkeySignIn(fromBar) {
       const url = pkSignInUrl();
       if (!url) { pkNote('Enter the relay URL first.', true); return; }
       const held = passkeyPrepare(url);
       if (!held) { pkNote('This page cannot use a passkey.', true); return; }
+      held.fromBar = !!fromBar;
       if (held.invite) {
         if (held.create) pkInviteCreate(held);
         else held.go = true;
@@ -47827,7 +47831,7 @@ function pvMount(root, io = PV_HTTP) {
       if (box) box.value = held.url;
       pkNote('');
       connect();
-      if (typeof toggleSettings === 'function') toggleSettings();
+      if (!held.fromBar && typeof toggleSettings === 'function') toggleSettings();
     }
 
     // --- the Settings group: this relay's passkeys ---
@@ -48092,7 +48096,46 @@ function pvMount(root, io = PV_HTTP) {
         ${bc.on ? `<div class="notify-actions"><button type="button" class="notify-btn" onclick="passkeyBeaconAdd()">${mine && (bc.devices || []).some(d => d.id === mine.id) ? 'Renew this device' : 'Find it from this device'}</button></div>` : ''}`;
     }
 
+    // A passkey session for the stored address that has run out, with no shared token to fall back
+    // on: the relay refuses every reconnect, and the page alone would only say offline.
+    function pkSessionExpired() {
+      if (!passkeySupported() || localStorage.getItem('herdr_relay_token')) return false;
+      try {
+        const s = JSON.parse(localStorage.getItem('herdr_relay_session') || 'null');
+        return !!s && s.url === localStorage.getItem('herdr_relay_url') && s.exp * 1000 <= Date.now();
+      } catch (e) { return false; }
+    }
+
+    // The bar that says so, over every screen until the socket is up again. A browser asks for Face
+    // ID only on a tap, so the bar holds a challenge and the tap goes straight to it.
+    function pkSessionBar() {
+      const up = typeof ws !== 'undefined' && ws && ws.readyState === 1;
+      let bar = document.getElementById('sessionBar');
+      if (up || !pkSessionExpired()) { if (bar) bar.remove(); return; }
+      // Not over an invite link's held socket: that one is adding a passkey, not signing in.
+      if (!pkInvite()) passkeyPrepare(pkSignInUrl());
+      if (bar) return;
+      bar = document.createElement('div');
+      bar.id = 'sessionBar';
+      bar.setAttribute('role', 'alert');
+      bar.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:9999;display:flex;flex-wrap:wrap;gap:8px 12px;'
+        + 'align-items:center;justify-content:center;padding:10px 16px;font:14px/1.3 system-ui,sans-serif;'
+        + 'background:var(--orange,#b9770e);color:#fff';
+      const text = document.createElement('span');
+      text.id = 'sessionBarNote';
+      text.textContent = 'Your passkey session has ended.';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = 'Sign in with passkey';
+      btn.style.cssText = 'font:inherit;padding:4px 12px;border-radius:6px;border:1px solid #fff;'
+        + 'background:transparent;color:#fff;cursor:pointer';
+      btn.onclick = () => passkeySignIn(true);
+      bar.append(text, btn);
+      document.body.appendChild(bar);
+    }
+
     function pkRenderSignIn() {
+      pkSessionBar();
       const btn = document.getElementById('passkeySignIn');
       if (!btn) return;
       btn.hidden = !passkeySupported();
