@@ -11,7 +11,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-05 18:54 f205dba5">
+  <meta name="app-built" content="2026-12-05 19:13 1742c0c6">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -6924,6 +6924,351 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
   border-radius: 8px;
   resize: vertical;
 }
+
+  </style>
+    <style>
+/* The Project file view: PROJECT.md and the documents it links to, in its four views with focus
+   and folds. Shared by desktop.html (a column, under command_page.css) and the phone's dialog
+   (project_file_dialog.js), which maps the desktop's --term-* tokens onto its own. */
+
+/* The Project file column: a head with the two views and a refresh, held at the top while the
+   file scrolls under it. */
+.cmd-pf { color: var(--term-text); font-size: var(--cmd-pf-font, var(--desk-font, 13px)); }
+
+/* Back and forward, and the text size: two small pairs before the views. */
+.cmd-pf-nav { display: inline-flex; }
+.cmd-pf-nav .cmd-pf-btn { padding-inline: 0.5em; }
+.cmd-pf-nav .cmd-pf-btn:first-child { border-radius: var(--radius-md) 0 0 var(--radius-md); }
+.cmd-pf-nav .cmd-pf-btn:last-child { border-radius: 0 var(--radius-md) var(--radius-md) 0; margin-left: -1px; }
+.cmd-pf-btn:disabled { opacity: 0.35; cursor: default; border-color: var(--term-border); }
+
+.cmd-pf-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6em;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 0.5em 0.9em;
+  border-bottom: 1px solid var(--term-border);
+  background: var(--term-bg);
+}
+
+.cmd-pf-when { color: var(--term-dim); }
+
+.cmd-pf-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3em;
+  margin-left: auto;
+}
+
+/* The four views are one segmented control. */
+.cmd-pf-views { display: inline-flex; }
+.cmd-pf-views .cmd-pf-btn { border-radius: 0; }
+.cmd-pf-views .cmd-pf-btn + .cmd-pf-btn { margin-left: -1px; }
+.cmd-pf-views .cmd-pf-btn:first-child { border-radius: var(--radius-md) 0 0 var(--radius-md); }
+.cmd-pf-views .cmd-pf-btn:last-child { border-radius: 0 var(--radius-md) var(--radius-md) 0; }
+.cmd-pf-views .cmd-pf-btn:hover { position: relative; }
+.cmd-pf-focus[aria-pressed="true"] { border-color: var(--accent); }
+
+.cmd-pf-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0.1em 0.7em;
+  border: 1px solid var(--term-border);
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--term-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.cmd-pf-btn svg {
+  flex: none;
+  display: block;
+}
+
+.cmd-pf-btn:hover { border-color: var(--accent); }
+
+.cmd-pf-btn[aria-pressed="true"] {
+  background: var(--term-tab-active-bg);
+  color: var(--term-tab-active-text);
+}
+
+.cmd-pf-body { padding: 0.6em 1.1em 1.4em; }
+
+.cmd-pf-md h1,
+.cmd-pf-md h2,
+.cmd-pf-md h3 { margin: 1em 0 0.4em; color: var(--term-text); }
+.cmd-pf-md h1 { font-size: 1.35em; }
+.cmd-pf-md h2 { font-size: 1.15em; border-bottom: 1px solid var(--term-border); padding-bottom: 0.2em; }
+.cmd-pf-md h3 { font-size: 1em; }
+.cmd-pf-md ul,
+.cmd-pf-md ol { padding-left: 1.6em; }
+.cmd-pf-md code { color: var(--term-str); }
+.cmd-pf-md a { color: var(--accent); }
+/* A relative link to another document in the Project: drawn as a link, a button underneath. */
+.cmd-doc-link { background: none; border: 0; padding: 0; font: inherit; color: var(--accent);
+  text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.cmd-doc-link:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+.cmd-pf-md .md-copy { display: none; }
+
+.cmd-pf-md .md-code pre {
+  padding: 0.5em 0.8em;
+  border-radius: var(--radius-md);
+  background: var(--term-active-bg);
+  overflow-x: auto;
+}
+
+/* The Roadmap view: a category, a fold per feature, the tasks naming it. */
+.cmd-category h3 {
+  margin: 1em 0 0.3em;
+  color: var(--term-muted);
+  font-size: 1em;
+  text-transform: lowercase;
+}
+
+.cmd-feature {
+  margin: 0.2em 0;
+  border-left: 2px solid var(--term-border);
+  padding-left: 0.6em;
+}
+
+.cmd-feature > summary {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6em;
+  cursor: pointer;
+}
+
+.cmd-feature-id { color: var(--accent); font-weight: 700; }
+.cmd-feature-name { font-weight: 700; }
+.cmd-feature-count { margin-left: auto; color: var(--term-dim); }
+.cmd-feature-line { color: var(--term-muted); margin: 0.2em 0 0.3em; }
+.cmd-feature-line p { margin: 0; }
+
+.cmd-tasks {
+  margin: 0.2em 0 0.4em;
+  padding: 0;
+  list-style: none;
+}
+
+.cmd-task {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6em;
+  padding: 0.1em 0;
+}
+
+.cmd-task-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.cmd-task-id,
+.cmd-task-phase { flex: none; color: var(--term-dim); }
+.cmd-doc,
+.cmd-mention {
+  display: inline-block;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+  margin-left: 0.5em;
+  padding: 0 0.4em;
+  border: 1px solid var(--term-border);
+  border-radius: 0.6em;
+  font-size: 0.85em;
+  color: var(--term-muted);
+  white-space: nowrap;
+}
+.cmd-doc { background: none; font: inherit; font-size: 0.85em; cursor: pointer; }
+.cmd-doc.plan { color: var(--accent); }
+.cmd-pf-path { color: var(--term-muted); overflow-wrap: anywhere; }
+.cmd-legacy { color: var(--term-dim); }
+.cmd-mention { background: none; font: inherit; font-size: 0.85em; color: var(--accent); cursor: pointer; }
+.cmd-task[data-status="done"] { color: var(--term-muted); }
+.cmd-task[data-status="dropped"] { color: var(--term-dim); text-decoration: line-through; }
+
+/* The checkbox every view draws: an empty box, a half-filled one under way, a green tick when
+   done, a faint cross when dropped. A drawn box, so it reads the same in every font. */
+.cmd-check {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 1.05em;
+  height: 1.05em;
+  border: 1.5px solid var(--term-dim);
+  border-radius: 0.25em;
+  font-size: 0.95em;
+  font-weight: 700;
+  line-height: 1;
+  vertical-align: -0.15em;
+  color: var(--term-bg);
+}
+
+.cmd-check[data-status="doing"] {
+  border-color: var(--orange);
+  background: linear-gradient(90deg, var(--orange) 50%, transparent 50%);
+}
+
+.cmd-check[data-status="done"] { border-color: var(--green); background: var(--green); }
+.cmd-check[data-status="dropped"] { border-color: var(--term-border); color: var(--term-dim); }
+
+.cmd-task { padding: 0.15em 0; }
+
+/* Text view: Markdown's own task items, drawn with the same box. */
+.cmd-pf-md li.cmd-md-task {
+  position: relative;
+  list-style: none;
+}
+
+.cmd-pf-md li.cmd-md-task > .cmd-check { position: absolute; left: -1.6em; top: 0.2em; }
+
+.cmd-pf-md li.cmd-md-task[data-status="done"] { color: var(--term-muted); }
+.cmd-pf-md li.cmd-md-task[data-status="dropped"] { color: var(--term-dim); text-decoration: line-through; }
+
+/* Progress: a thin bar and the count beside it. */
+.cmd-progress {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.45em;
+  margin-left: auto;
+  color: var(--term-dim);
+  font-size: 0.9em;
+  font-weight: 400;
+}
+
+.cmd-progress-bar {
+  width: 4.5em;
+  height: 0.35em;
+  overflow: hidden;
+  border-radius: 1em;
+  background: var(--term-active-bg);
+}
+
+.cmd-progress-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 1em;
+  background: var(--green);
+}
+
+/* Tree view: a card per phase, folded by its own caret. */
+.cmd-pf-tree { display: flex; flex-direction: column; gap: 0.5em; }
+
+.cmd-tree-phase {
+  border: 1px solid var(--term-border);
+  border-radius: var(--radius-md);
+  background: var(--term-bg);
+}
+
+.cmd-tree-phase > summary {
+  display: flex;
+  align-items: center;
+  gap: 0.55em;
+  padding: 0.45em 0.7em;
+  font-weight: 700;
+  list-style: none;
+  cursor: pointer;
+}
+
+.cmd-tree-phase > summary::-webkit-details-marker { display: none; }
+.cmd-tree-phase[open] > summary { border-bottom: 1px solid var(--term-border); }
+
+.cmd-tree-caret {
+  flex: none;
+  width: 0.8em;
+  color: var(--term-muted);
+  transition: transform 0.12s;
+}
+
+.cmd-tree-caret::before { content: '▸'; }
+.cmd-tree-phase[open] .cmd-tree-caret { transform: rotate(90deg); }
+.cmd-tree-id { flex: none; color: var(--accent); }
+.cmd-tree-name { overflow: hidden; min-width: 0; white-space: nowrap; text-overflow: ellipsis; }
+.cmd-tree-closed { flex: none; color: var(--green); font-weight: 400; }
+.cmd-tree-phase[data-done="1"] > summary .cmd-tree-name { color: var(--term-muted); }
+
+.cmd-tree-phase > .cmd-tasks {
+  margin: 0;
+  padding: 0.35em 0.8em 0.45em 2.1em;
+}
+
+/* Table view. */
+.cmd-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--term-border);
+  border-radius: var(--radius-md);
+}
+
+.cmd-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.cmd-table th,
+.cmd-table td {
+  padding: 0.35em 0.6em;
+  border-bottom: 1px solid var(--term-border);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.cmd-table th {
+  position: sticky;
+  top: 0;
+  background: var(--term-active-bg);
+  color: var(--term-muted);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.cmd-table tbody tr:nth-child(even) { background: color-mix(in srgb, var(--term-active-bg) 45%, transparent); }
+.cmd-table tbody tr:hover { background: var(--term-active-bg); }
+.cmd-table tbody tr:last-child td { border-bottom: 0; }
+.cmd-table-id,
+.cmd-table-phase { color: var(--term-dim); white-space: nowrap; }
+.cmd-table-text { min-width: 14em; overflow-wrap: anywhere; }
+.cmd-table-by { color: var(--accent); }
+.cmd-table-links .cmd-doc:first-child { margin-left: 0; }
+.cmd-table tr[data-status="done"] .cmd-table-text { color: var(--term-muted); }
+.cmd-table tr[data-status="dropped"] .cmd-table-text { color: var(--term-dim); text-decoration: line-through; }
+
+.cmd-feature-tag {
+  display: inline-block;
+  margin: 0.1em 0.3em 0.1em 0;
+  padding: 0 0.45em;
+  border-radius: 0.6em;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font-size: 0.85em;
+  white-space: nowrap;
+}
+
+/* Focus mode: every phase but the one under way is greyed, and that one is marked. The sticky
+   head is what `scroll-margin-top` clears. */
+.cmd-pf [data-dim="1"] { opacity: 0.4; transition: opacity 0.12s; }
+.cmd-pf [data-dim="1"]:hover { opacity: 0.75; }
+.cmd-pf [data-dim="1"]:focus-within { opacity: 1; }
+.cmd-pf [data-focus="1"] { scroll-margin-top: 3.2em; }
+.cmd-tree-phase[data-focus="1"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+
+.cmd-md-phase[data-focus="1"] {
+  margin: 0 -0.6em;
+  padding: 0.1em 0.6em;
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+
+.cmd-task[data-focus="1"],
+.cmd-table tr[data-focus="1"] { box-shadow: inset 3px 0 0 var(--accent); }
+.cmd-task[data-focus="1"] { padding-left: 0.5em; }
 
   </style>
     <style>
@@ -14672,6 +15017,10 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
           stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="3" y="4" width="18" height="16" rx="2" stroke="#4f8ff7" /><path d="M3 8.5h18" stroke="#a66bf2" /><path d="M9 10.75v7l6.5-3.5z" stroke="#2fb760" fill="#2fb760" />
         </svg></button>
+      <!-- This Project's PROJECT.md, in a dialog over the thread. Shown only when what is on
+           screen belongs to a Project; project_file_dialog.js decides. -->
+      <button class="hang-btn hang-project-file" id="convProjectFile" onclick="pfdOpenFrom('conv')"
+        title="PROJECT.md" aria-label="Open this Project's PROJECT.md" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><polyline points="14 3 14 8 19 8" /><path d="M9 13h6M9 17h4" /></svg></button>
     </div>
     <div class="hang-float">
       <!-- The manual loop: members hand work to each other while the person owns the chain. First
@@ -15028,6 +15377,10 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
              so the one thing this can mean here is "take me to the arbitrator reading this". -->
         <button class="hang-btn hang-arbitrator" id="paneArbitrator" onclick="arbOpenFromPane()"
           aria-label="Open the arbitrator’s pane"><svg class="arb-sign" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="12" cy="8.37" r="4" fill="var(--red)" stroke="currentColor" stroke-opacity="0.35" stroke-width="1.1" /><circle cx="7.8" cy="15.64" r="4" fill="var(--orange)" stroke="currentColor" stroke-opacity="0.35" stroke-width="1.1" /><circle cx="16.2" cy="15.64" r="4" fill="var(--green)" stroke="currentColor" stroke-opacity="0.35" stroke-width="1.1" /></svg></button>
+        <!-- This Project's PROJECT.md, in a dialog over the thread. Shown only when what is on
+             screen belongs to a Project; project_file_dialog.js decides. -->
+        <button class="hang-btn hang-project-file" id="paneProjectFile" onclick="pfdOpenFrom('pane')"
+          title="PROJECT.md" aria-label="Open this Project's PROJECT.md" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><polyline points="14 3 14 8 19 8" /><path d="M9 13h6M9 17h4" /></svg></button>
         <button class="hang-btn hang-tidy" id="paneTidy" onclick="hangRefresh()"
           title="Refresh, then remove any duplicates this transcript picked up"
           aria-label="Refresh and tidy">
@@ -35548,6 +35901,7 @@ convApplyTint();
       // Drawn once on return instead (status_bar.js's visibilitychange listener): a hidden page is
       // still told about every turn, and each of these reads the thread back out of IndexedDB.
       if (document.hidden) return;
+      if (typeof pfdSync === 'function') pfdSync();
       const wrap = document.getElementById('termWrap'), box = document.getElementById('convThread');
       const a = activePane ? paneOf(activePane) : null;
       const conv = a ? convViewConv(a) : null;
@@ -45433,6 +45787,7 @@ function nlmSourceDelete(source) {
       if (!view || view.style.display === 'none') return;
       // Redrawn by render() when the page is looked at again.
       if (document.hidden) return;
+      if (typeof pfdSync === 'function') pfdSync();
       const box = document.getElementById('convViewThread');
       const follow = convFollow(box);
       const stick = bottom || follow.on;
@@ -57442,6 +57797,1612 @@ function studioCardHtml() {
     function ccReconnect() { if (ccIsOpen()) ccAsk(''); }
 
   </script>
+  <script>
+    // command.html: the Projects page. It is desktop.html served under another name — the same
+    // columns, strip, composers, pins and menus — with the sidebar's two lists swapped for two of
+    // this file's: the Projects rail, and the Agents panel for the Project selected in it. See
+    // .workflow/02_architecture/2026-10-12_command_page_proposal.md.
+    //
+    // Dormant on desktop.html: `cmdBoot` and `cmdRender` return at once unless the address ends
+    // in command.html. The Project file tab kind is the exception and works on both pages, since a
+    // pinned tab follows the reader from one to the other.
+
+    // --- command page (pure) ---
+
+    // Which Project a member row of the `conversations` document belongs to. A live pane's
+    // `project_id` is the relay's own answer and wins; a stored row names its Project by the
+    // directory it was started in (`project`, an id on relay-written rows or a legacy label).
+    function cmdMemberProject(m, panes, projs) {
+      const live = m && m.aid ? (panes || []).find(p => p.aid === m.aid) : null;
+      if (live) return live.project_id || '';
+      if (m && m.project_id && projs.some(p => p.id === m.project_id)) return m.project_id;
+      const name = (m && m.project) || '';
+      if (!name) return '';
+      const hit = projs.find(p => p.id === name) || projs.find(p => p.label === name);
+      return hit ? hit.id : '';
+    }
+
+    // Every Project a room belongs to: any its members name, the Project of a Commander over it,
+    // and a bench room's own. A room holding agents of two Projects is in both.
+    function cmdRoomProjects(conv, panes, projs, sessions) {
+      const out = new Set();
+      const id = String(conv.id || '');
+      if (id.startsWith('c_bench_') && projs.some(p => p.id === id.slice(8))) out.add(id.slice(8));
+      for (const s of sessions || []) {
+        if (s.conversation === id && s.project_id && s.tier !== 'general') out.add(s.project_id);
+      }
+      for (const m of conv.members || []) {
+        const p = cmdMemberProject(m, panes, projs);
+        if (p) out.add(p);
+      }
+      return out;
+    }
+
+    // `{pid: [room]}`, with the rooms that name no Project under ''. Rooms of web providers are
+    // left out, as on desktop.html.
+    function cmdRoomsByProject(convs, panes, projs, sessions) {
+      const out = new Map();
+      for (const c of convs || []) {
+        if (c.webchat || (typeof convKindOf === 'function' && convKindOf(c) === 'providers')) continue;
+        const pids = cmdRoomProjects(c, panes, projs, sessions);
+        if (!pids.size) pids.add('');
+        for (const pid of pids) {
+          if (!out.has(pid)) out.set(pid, []);
+          out.get(pid).push(c);
+        }
+      }
+      return out;
+    }
+
+    function cmdRoomLive(conv, panes) {
+      return (conv.members || []).some(m => m.aid && (panes || []).some(p => p.aid === m.aid));
+    }
+
+    // When a room was last worked in: its members' newest `seen`, then when it was made.
+    function cmdRoomSeen(conv) {
+      let newest = 0;
+      for (const m of (conv && conv.members) || []) newest = Math.max(newest, Number(m.seen) || 0);
+      return newest || Number(conv && conv.created) || 0;
+    }
+
+    // A Commander's last activity: its coordinator's newest turn in the record, else its room's.
+    function cmdSessionSeen(s, convs, held) {
+      const aid = s.coordinator && s.coordinator.aid;
+      const row = aid && held && held[aid];
+      if (row && Number(row[1])) return Number(row[1]);
+      const room = (convs || []).find(c => c.id === s.conversation);
+      return room ? cmdRoomSeen(room) : 0;
+    }
+
+    // The open Commanders drawn as cards for one Project, last active first, each carrying its
+    // children. A child of an open Commander is drawn inside that Commander's tree and nowhere
+    // else — whichever Project it runs in. A child of the General is a card of its own Project:
+    // the General is drawn on its own tab. Returns `{cards, all}`: `all` is every open Commander
+    // of the Project, nested or not, which is what "last active" is chosen from.
+    function cmdCommanders(sessions, pid, convs, held) {
+      const open = (sessions || []).filter(s => s.state !== 'ended' && s.kind !== 'arbitration');
+      const byId = new Map(open.map(s => [s.id, s]));
+      const nested = s => {
+        const parent = byId.get(s.parent_session);
+        return !!parent && parent.tier !== 'general';
+      };
+      const seen = s => cmdSessionSeen(s, convs, held);
+      const order = list => list.slice().sort((a, b) => seen(b) - seen(a) || (a.id < b.id ? -1 : 1));
+      const node = (s, path) => ({
+        session: s,
+        children: path.has(s.id) ? [] : order(open.filter(c => c.parent_session === s.id))
+          .map(c => node(c, new Set(path).add(s.id))),
+      });
+      const all = order(open.filter(s => s.project_id === pid && s.tier !== 'general'));
+      return {cards: all.filter(s => !nested(s)).map(s => node(s, new Set())), all: all};
+    }
+
+    // The General, and every open Commander it started, across Projects.
+    function cmdGeneral(sessions) {
+      const open = (sessions || []).filter(s => s.state !== 'ended');
+      const general = open.find(s => s.tier === 'general');
+      if (!general) return null;
+      const kids = id => open.filter(s => s.parent_session === id)
+        .map(s => ({session: s, children: kids(s.id)}));
+      return {session: general, children: kids(general.id)};
+    }
+
+    // Ended Commanders of one Project, newest first. `cmd_sessions.past` rows may carry nothing but
+    // `{id, kind, state, parent_session, conversation}`, so one with no `project_id` is placed by
+    // its room. A room an open Commander now stands over is that Commander's card, and a room with
+    // live members is a room in use: it stays under Rooms, where its ⌘ mark says a Commander ran
+    // there and its menu still offers Start again. A Commander once run in a room the person works
+    // in does not make the room an ended Commander's.
+    function cmdEnded(past, pid, roomsOfPid, busyRooms) {
+      const rooms = new Set((roomsOfPid || []).map(c => c.id));
+      const busy = new Set(busyRooms || []);
+      const done = new Set();
+      return (past || []).filter(s => {
+        if (s.tier === 'general' || busy.has(s.conversation) || done.has(s.conversation)) return false;
+        const mine = s.project_id ? s.project_id === pid : rooms.has(s.conversation);
+        if (mine) done.add(s.conversation);
+        return mine;
+      });
+    }
+
+    // This Project's live agents that nothing holds: no open session seats them, no bench entry
+    // names them, and no named room has them as a member. A room the recorder filed on its own
+    // does not count — every agent has one.
+    function cmdAvailable(pid, data) {
+      const held = new Set(), heldPanes = new Set();
+      const hold = p => {
+        if (p && p.aid) held.add(p.aid);
+        else if (p && p.pane_id) heldPanes.add(p.pane_id);
+      };
+      for (const s of (data.sessions || []).concat(data.arbitrations || [])) {
+        if (s.state === 'ended') continue;
+        hold(s.coordinator || s.arbitrator);
+        for (const m of Object.values(s.members || {})) hold(m);
+      }
+      for (const entries of Object.values(data.bench || {})) for (const e of entries) hold(e);
+      for (const c of data.convs || []) {
+        if (c.auto) continue;
+        for (const m of c.members || []) hold(m);
+      }
+      return (data.panes || []).filter(p => p.aid && !p.unresolved && p.project_id === pid
+        && !held.has(p.aid) && !heldPanes.has(p.pane_id));
+    }
+
+    // What the Agents panel lists for one Project. Every room appears once: as a Commander's card,
+    // the bench card, a line under Ended Commanders, or a line under Rooms.
+    function cmdProjectView(pid, data, toggles) {
+      const convs = data.convs || [];
+      const panes = data.panes || [];
+      const sessions = data.sessions || [];
+      const rooms = cmdRoomsByProject(convs, panes, data.projs || [], sessions).get(pid) || [];
+      const cmd = cmdCommanders(sessions, pid, convs, data.held);
+      const open = sessions.filter(s => s.state !== 'ended');
+      const busy = open.map(s => s.conversation)
+        .concat(convs.filter(c => cmdRoomLive(c, panes)).map(c => c.id));
+      const ended = toggles.ended ? cmdEnded(data.past, pid, rooms, busy) : [];
+      const taken = new Set(open.map(s => s.conversation));
+      for (const s of ended) taken.add(s.conversation);
+      const bench = 'c_bench_' + pid;
+      if (toggles.bench) taken.add(bench);
+      const rest = rooms.filter(c => !taken.has(c.id))
+        .map(c => ({conv: c, live: cmdRoomLive(c, panes), seen: cmdRoomSeen(c)}))
+        .filter(r => (toggles.deadRooms || r.live) && (toggles.autoRooms || !cmdRoomAuto(r.conv)))
+        .sort((a, b) => b.seen - a.seen || (a.conv.id < b.conv.id ? -1 : 1));
+      return {cards: cmd.cards, last: cmd.all[0] || null, rooms: rest, ended: ended,
+        bench: convs.find(c => c.id === bench) || null,
+        available: pid && toggles.available ? cmdAvailable(pid, data) : []};
+    }
+
+    // The rail: one row per Project, and Unplaced last when anything is.
+    function cmdRailRows(projs, panes, roomsBy, toggles) {
+      const rows = projs.map(p => ({id: p.id, label: p.label || p.id,
+        live: (panes || []).some(a => a.project_id === p.id)}))
+        .filter(r => !toggles.onlyLive || r.live);
+      const loose = (roomsBy.get('') || []).filter(c => toggles.autoRooms || !cmdRoomAuto(c));
+      if (toggles.unplaced && loose.length) {
+        rows.push({id: '', label: 'Unplaced', live: loose.some(c => cmdRoomLive(c, panes)),
+          unplaced: true});
+      }
+      return rows;
+    }
+
+    // The rail in the order this browser last picked each Project: newest first, never-picked ones
+    // after them in the relay's order, and Unplaced last whatever it was stamped. `used` is
+    // `{pid: {at}}`.
+    function cmdRailSort(rows, used) {
+      const at = r => (!r.unplaced && used && used[r.id] && Number(used[r.id].at)) || 0;
+      return rows.map((r, i) => ({r, i}))
+        .sort((a, b) => (!!a.r.unplaced - !!b.r.unplaced) || (at(b.r) - at(a.r)) || (a.i - b.i))
+        .map(x => x.r);
+    }
+
+    // A room the recorder filed on its own until somebody names it. Hidden by default: the rooms
+    // worth listing are the ones a person named.
+    function cmdRoomAuto(conv) {
+      return !!(conv && conv.auto);
+    }
+
+    const CMD_TOGGLE_DEFAULTS = {
+      onlyLive: false, unplaced: true, icons: true,
+      deadRooms: true, autoRooms: false, ended: true, bench: true, available: true, members: true,
+      recipe: true,
+      unfold: false, compact: false,
+    };
+
+    // Stored toggles over the defaults, keeping only booleans this page knows about.
+    function cmdTogglesFrom(raw) {
+      const out = Object.assign({}, CMD_TOGGLE_DEFAULTS);
+      for (const k of Object.keys(out)) if (raw && typeof raw[k] === 'boolean') out[k] = raw[k];
+      return out;
+    }
+
+    // A row's ` · key:value` tail: `plan:` the one document it is worked from, `see:` the others,
+    // anything else kept by name. A part that is not `key:value` is still the row's words.
+    function cmdRowProps(text) {
+      const [head, ...parts] = text.split(' · ');
+      const out = {text: head, see: [], props: {}};
+      for (const part of parts) {
+        const m = /^([a-z][\w-]*):\s*(\S.*)$/s.exec(part.trim());
+        if (!m) out.text += ' · ' + part;
+        else if (m[1] === 'plan') out.plan = m[2];
+        else if (m[1] === 'see') out.see.push(...m[2].split(',').map(x => x.trim()).filter(Boolean));
+        else { out.props[m[1]] = m[2]; out.text += ' · ' + part; }
+      }
+      return out;
+    }
+
+    // PROJECT.md, read for the Roadmap view. The format is AGENTS.md's "The Project file":
+    // `## Roadmap` → `### Category` → `- F1 name — line`, and `## Phases` → `### P1 name` →
+    // `- [ ] S1 F1 slice` (or a legacy `T1`), a finished phase collapsed to
+    // `### P1 name ✓ date · n tasks · F1 n`. relay/project_cli.py reads the same rows, and both are
+    // tested against tests/fixtures/project_map.md. What does not match is left out of this view,
+    // never guessed at; the Phases view is the file.
+    function cmdParseProjectFile(text) {
+      const out = {categories: [], phases: [], backlog: []};
+      let section = '', category = null, phase = null, fence = null;
+      for (const raw of String(text || '').split('\n')) {
+        const line = raw.replace(/\s+$/, '');
+        const mark = /^ {0,3}(`{3,}|~{3,})(.*)$/s.exec(line);
+        if (fence) {
+          if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = null;
+          continue;
+        }
+        if (mark && (mark[1][0] !== '`' || !mark[2].includes('`'))) { fence = mark[1]; continue; }
+        let m;
+        if ((m = /^##\s+(.+)$/s.exec(line))) {
+          section = m[1].trim().toLowerCase();
+          category = phase = null;
+          continue;
+        }
+        if ((m = /^###\s+(.+)$/s.exec(line))) {
+          const head = m[1].trim();
+          if (section === 'roadmap') {
+            category = {name: head, features: []};
+            out.categories.push(category);
+          } else if (section === 'phases') {
+            const p = /^(P\d+)\s+(.*)$/s.exec(head);
+            const [name, tail] = (p ? p[2] : head).split(/\s*✓\s*/);
+            phase = {id: p ? p[1] : '', name: name.trim(), collapsed: tail !== undefined,
+              total: 0, counts: {}, tasks: []};
+            if (tail !== undefined) {
+              const total = /(\d+)\s+(tasks?|slices?)/.exec(tail);
+              phase.total = total ? Number(total[1]) : 0;
+              phase.unit = total ? total[2] : 'tasks';
+              for (const c of tail.matchAll(/\b(F\d+)\s+(\d+)/g)) phase.counts[c[1]] = Number(c[2]);
+            }
+            out.phases.push(phase);
+          }
+          continue;
+        }
+        if (section === 'roadmap' && (m = /^\s*[-*]\s+(F\d+)\s+(.*)$/s.exec(line))) {
+          const row = cmdRowProps(m[2]);
+          const [name, ...rest] = row.text.split(/\s+—\s+/);
+          if (!category) { category = {name: '', features: []}; out.categories.push(category); }
+          category.features.push({id: m[1], name: name.trim(), line: rest.join(' — ').trim(),
+            see: row.see});
+          continue;
+        }
+        if ((m = /^\s*[-*]\s+\[([ ~xX-])\]\s+([ST]\d+)\s+(\S.*)$/s.exec(line))) {
+          const status = {' ': 'todo', '~': 'doing', x: 'done', X: 'done', '-': 'dropped'}[m[1]];
+          const row = cmdRowProps(m[3]);
+          const words = row.text.split(/\s+/);
+          const task = {status: status, id: m[2], features: [], text: '', see: row.see,
+            props: row.props};
+          if (row.plan) task.plan = row.plan;
+          while (words.length && /^F\d+,?$/.test(words[0])) task.features.push(words.shift().replace(',', ''));
+          task.text = words.join(' ');
+          if (section === 'phases' && phase) { task.phase = phase.id; phase.tasks.push(task); }
+          else if (section === 'backlog') { task.phase = 'backlog'; out.backlog.push(task); }
+        }
+      }
+      return out;
+    }
+
+    // The Roadmap view's model: each feature with the tasks naming it, and how many of them are
+    // done. Legacy summaries are displayed separately, never counted as slice rows.
+    function cmdRoadmap(doc) {
+      const tasks = doc.phases.flatMap(p => p.tasks).concat(doc.backlog);
+      const known = new Set(doc.categories.flatMap(c => c.features.map(f => f.id)));
+      const feature = f => {
+        const mine = tasks.filter(t => t.features.includes(f.id));
+        const closed = doc.phases.filter(p => p.collapsed && !p.tasks.length && p.counts[f.id])
+          .map(p => ({phase: p.id, count: p.counts[f.id], unit: p.unit || 'tasks'}));
+        const live = mine.filter(t => t.status !== 'dropped');
+        return Object.assign({}, f, {tasks: mine, closed: closed,
+          done: live.filter(t => t.status === 'done').length, total: live.length});
+      };
+      return {
+        categories: doc.categories.map(c => ({name: c.name, features: c.features.map(feature)})),
+        // Tasks naming no feature the roadmap lists — or none at all — so nothing is unreachable.
+        loose: tasks.filter(t => !t.features.length || t.features.some(f => !known.has(f))),
+      };
+    }
+
+    // The phase focus mode is about: the first phase with a slice under way, else the first with one
+    // still to do. '' when every phase is finished.
+    function cmdFocusPhase(doc) {
+      const open = s => p => p.tasks.some(t => t.status === s);
+      const p = doc.phases.find(open('doing')) || doc.phases.find(open('todo'));
+      return p ? p.id : '';
+    }
+
+    // The file cut at each `### P#` heading under `## Phases`, so the Text view can wrap a phase and
+    // grey it. A heading inside a fence is not a cut; every chunk is still Markdown on its own.
+    function cmdTextChunks(text) {
+      const out = [{phase: '', lines: []}];
+      let section = '', fence = null;
+      for (const line of String(text || '').split('\n')) {
+        const mark = /^ {0,3}(`{3,}|~{3,})(.*)$/s.exec(line);
+        if (fence) {
+          if (mark && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = null;
+        } else if (mark && (mark[1][0] !== '`' || !mark[2].includes('`'))) fence = mark[1];
+        else if (/^##\s/.test(line)) {
+          section = line.replace(/^##\s+/, '').trim().toLowerCase();
+          out.push({phase: '', lines: []});
+        } else if (section === 'phases' && /^###\s/.test(line)) {
+          const p = /^###\s+(P\d+)\b/.exec(line);
+          out.push({phase: p ? p[1] : '', lines: []});
+        }
+        out[out.length - 1].lines.push(line);
+      }
+      return out.filter(c => c.lines.length).map(c => ({phase: c.phase, text: c.lines.join('\n')}));
+    }
+
+    // Which open Commanders of a Project name a slice in their scope, as `{S6: [session…]}`.
+    // Navigation only: a scope naming a slice claims nothing about it.
+    function cmdMentions(sessions, pid) {
+      const out = {};
+      for (const s of cmdCommanders(sessions, pid, [], {}).all) {
+        for (const id of new Set(String(s.scope || '').match(/\b[ST]\d+\b/g) || [])) {
+          (out[id] = out[id] || []).push(s);
+        }
+      }
+      return out;
+    }
+
+    // A `project` tab's key: a Project id for its PROJECT.md, or `["<id>", "<path>"]` for a document
+    // its map links to. The JSON form cannot be a Project id, so the two never collide.
+    function cmdDocKey(pid, path) { return JSON.stringify([pid, path]); }
+    function cmdTabDoc(key) {
+      if (typeof key === 'string' && key[0] === '[') {
+        try {
+          const parts = JSON.parse(key);
+          if (Array.isArray(parts) && parts.length === 2
+            && parts.every(p => typeof p === 'string') && cmdDocKey(...parts) === key) {
+            return {pid: parts[0], path: parts[1]};
+          }
+        } catch (e) { /* not a document key */ }
+      }
+      return {pid: key, path: null};
+    }
+
+    // A `project` tab's name. The column stays on the Project it was opened for and never follows
+    // the rail's selection — the tab is keyed by that Project, desktop.html has no rail to follow,
+    // and two of them side by side is the reason to open a second — so the name leads with the
+    // Project: two open at once were otherwise two tabs reading `PROJECT.m…`. Derived from the
+    // key on every paint, so a tab saved under an older name, or a Project relabelled, reads right.
+    function cmdTabLabel(key, projs) {
+      const doc = cmdTabDoc(key);
+      const p = (projs || []).find(x => x.id === doc.pid);
+      const file = doc.path === null ? 'PROJECT.md' : (String(doc.path).split('/').pop() || doc.path);
+      return (p ? p.label : doc.pid) + ' · ' + file;
+    }
+
+    // Where a relative link in a Project's Markdown points, as a path from the Project root, or
+    // null when it is not one this tab opens: a Markdown file that stays inside the Project. `base`
+    // is the path of the file the link is in ('' for PROJECT.md); a leading `/` is the root. The
+    // relay still decides which paths it will read.
+    function cmdDocResolve(base, href) {
+      let p = String(href || '').replace(/[?#].*$/, '');
+      try { p = decodeURIComponent(p); } catch (e) { return null; }
+      if (!/\.md$/i.test(p)) return null;
+      const parts = p.startsWith('/') ? [] : String(base || '').split('/').slice(0, -1).filter(Boolean);
+      for (const seg of p.split('/')) {
+        if (seg === '' || seg === '.') continue;
+        if (seg !== '..') parts.push(seg);
+        else if (!parts.length) return null;
+        else parts.pop();
+      }
+      return parts.length ? parts.join('/') : null;
+    }
+
+    // --- end command page (pure) ---
+
+    const CMD_PAGE = typeof location !== 'undefined' && /command\.html$/.test(location.pathname);
+    const CMD_TOGGLES_KEY = 'herdr_cmd_toggles';
+    const CMD_PROJECT_KEY = 'herdr_cmd_project';
+    const CMD_PF_VIEW_KEY = 'herdr_cmd_pf_view';
+    const CMD_PF_FOCUS_KEY = 'herdr_cmd_pf_focus';
+    const CMD_RAIL_W_KEY = 'herdr_cmd_rail_w';
+    const CMD_USED_KEY = 'herdr_cmd_projects_used';
+    const CMD_PF_FOLD_KEY = 'herdr_cmd_pf_fold';
+
+    function cmdStoreGet(key) {
+      try { return localStorage.getItem(key); } catch (e) { return null; }
+    }
+    function cmdStoreSet(key, value) {
+      try { localStorage.setItem(key, value); } catch (e) { /* private window: this visit only */ }
+    }
+
+    let cmdToggles = cmdTogglesFrom((() => {
+      try { return JSON.parse(cmdStoreGet(CMD_TOGGLES_KEY) || '{}'); } catch (e) { return {}; }
+    })());
+    // The selected Project; '' is Unplaced, null is nothing chosen yet.
+    let cmdSelected = cmdStoreGet(CMD_PROJECT_KEY);
+    let cmdTab = 'agents';
+    const cmdFolds = new Map();
+    let cmdEndedOpen = false;
+    let cmdAvailableOpen = false;
+    // Per Project, when this browser last picked it and the room it was standing in when it left:
+    // `{pid: {at, conv}}`. The room is what brings that Project's columns back, because a layout
+    // is already kept per room (desktop_tabs.js).
+    let cmdUsed = (() => {
+      try {
+        const d = JSON.parse(cmdStoreGet(CMD_USED_KEY) || '{}');
+        return d && typeof d === 'object' && !Array.isArray(d) ? d : {};
+      } catch (e) { return {}; }
+    })();
+    // The rail's order while the pointer is over it. A pick re-sorts the rail, and a row that moved
+    // under the pointer between the two clicks of a double click would take the second one.
+    let cmdRailHeld = null;
+
+    function cmdToggle(name) {
+      cmdToggles[name] = !cmdToggles[name];
+      if (name === 'unfold') cmdFolds.clear();
+      cmdStoreSet(CMD_TOGGLES_KEY, JSON.stringify(cmdToggles));
+      cmdRender();
+    }
+
+    // --- the Project file column ---
+
+    // `{key: {text, mtime, missing, error, at}}` by tab key, what the relay last said, and which are
+    // in flight. A key is a Project id for its PROJECT.md or `cmdDocKey` for a linked document.
+    const cmdFiles = new Map();
+    const cmdFileAsking = new Set();
+    // Re-asked at most this often by a repaint; the refresh button and a focus change force it.
+    const CMD_FILE_FRESH_MS = 30000;
+
+    function cmdProjectFileReset() {
+      cmdFileAsking.clear();
+      for (const held of cmdFiles.values()) held.at = 0;
+    }
+
+    function cmdAskProjectFile(key, force) {
+      if (!key || cmdFileAsking.has(key)) return;
+      const held = cmdFiles.get(key);
+      if (!force && held && Date.now() - held.at < CMD_FILE_FRESH_MS) return;
+      if (typeof ws === 'undefined' || !ws || ws.readyState !== 1) return;
+      cmdFileAsking.add(key);
+      const doc = cmdTabDoc(key);
+      ws.send(JSON.stringify(doc.path === null ? {type: 'project_file', project_id: doc.pid}
+        : {type: 'project_doc', project_id: doc.pid, path: doc.path}));
+    }
+
+    function cmdProjectFileReceive(msg) {
+      const key = msg.type === 'project_doc' ? cmdDocKey(msg.project_id, msg.path) : msg.project_id;
+      cmdFileAsking.delete(key);
+      cmdFiles.set(key, {text: msg.text, mtime: msg.mtime, missing: !!msg.missing,
+        error: msg.error || '', at: Date.now()});
+      cmdPfRepaint();
+    }
+
+    // The phone draws the Project file in a dialog (project_file_dialog.js) and not a column.
+    function cmdPfPhone() { return typeof pfdRender === 'function'; }
+
+    function cmdPfRepaint() {
+      if (typeof deskRenderColumns === 'function') deskRenderColumns();
+      if (cmdPfPhone()) pfdRender();
+    }
+
+    // The phone keeps its own view and focus, so a browser that opens both pages does not carry a
+    // column's choice onto a phone screen. There focus is on until turned off, and the Tree is the
+    // view that fits.
+    const cmdPfViewKey = () => cmdPfPhone() ? 'herdr_pfd_view' : CMD_PF_VIEW_KEY;
+    const cmdPfFocusKey = () => cmdPfPhone() ? 'herdr_pfd_focus' : CMD_PF_FOCUS_KEY;
+
+    // `phases` is what the Text view was called before there were four.
+    const CMD_PF_VIEWS = ['tree', 'table', 'roadmap', 'text'];
+    function cmdPfView() {
+      const v = cmdStoreGet(cmdPfViewKey());
+      return CMD_PF_VIEWS.includes(v) ? v : cmdPfPhone() ? 'tree' : 'text';
+    }
+
+    function cmdPfSetView(view, button) {
+      const body = button && button.closest('.desk-pane-body, .pfd-body');
+      cmdStoreSet(cmdPfViewKey(), CMD_PF_VIEWS.includes(view) ? view : 'text');
+      cmdPfRepaint();
+      if (body) body.querySelector('.cmd-pf-views [aria-pressed="true"]')?.focus({preventScroll: true});
+      if (cmdPfFocus()) cmdPfScrollToFocus(body);
+    }
+
+    function cmdPfFocus() {
+      const v = cmdStoreGet(cmdPfFocusKey());
+      return v === null ? cmdPfPhone() : v === '1';
+    }
+
+    // Focus greys every phase but the one under way, and scrolls to it once — on the press, never
+    // on a later repaint, which would take the column away from whoever is reading elsewhere in it.
+    function cmdPfToggleFocus(button) {
+      const body = button && button.closest('.desk-pane-body, .pfd-body');
+      const on = !cmdPfFocus();
+      cmdStoreSet(cmdPfFocusKey(), on ? '1' : '0');
+      cmdPfRepaint();
+      if (body) body.querySelector('.cmd-pf-focus')?.focus({preventScroll: true});
+      if (on) cmdPfScrollToFocus(body);
+    }
+
+    function cmdPfScrollToFocus(source) {
+      const body = source || document.querySelector(`.mock-pane[data-col="${typeof deskFocus === 'undefined' ? 0 : deskFocus}"] .desk-pane-body`);
+      const pf = body && body.querySelector('.cmd-pf[data-focus-mode]');
+      const el = pf && pf.querySelector('[data-focus="1"]');
+      if (!el) return;
+      body.scrollTop += el.getBoundingClientRect().top - body.getBoundingClientRect().top
+        - pf.querySelector('.cmd-pf-head').getBoundingClientRect().height;
+    }
+
+    function cmdPfRefresh(pid) {
+      cmdAskProjectFile(pid, true);
+      cmdPfRepaint();
+    }
+
+    // Inline vector icons for the Project file toolbar, sharing house style with header icons.
+    const cmdPfIcon = (body, fill = 'none') =>
+      `<svg viewBox="0 0 24 24" width="15" height="15" fill="${fill}" stroke="currentColor"` +
+      ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      body + '</svg>';
+
+    // How the Tree and Roadmap folds open: `auto` opens only what the phase under way holds,
+    // `expand` and `collapse` all of them. A fold the reader turns by hand keeps its own state until
+    // the mode next changes.
+    const CMD_PF_FOLDS = ['auto', 'expand', 'collapse'];
+    const CMD_PF_FOLD_FACE = {
+      auto: cmdPfIcon('<circle cx="12" cy="12" r="8" /><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" />') + ' Auto',
+      expand: cmdPfIcon('<rect x="3" y="3" width="18" height="18" rx="2" /><line x1="12" y1="8" x2="12" y2="16" /><line x1="8" y1="12" x2="16" y2="12" />') + ' Expanded',
+      collapse: cmdPfIcon('<rect x="3" y="3" width="18" height="18" rx="2" /><line x1="8" y1="12" x2="16" y2="12" />') + ' Collapsed',
+    };
+    function cmdPfFold() {
+      const v = cmdStoreGet(CMD_PF_FOLD_KEY);
+      return CMD_PF_FOLDS.includes(v) ? v : 'auto';
+    }
+
+    function cmdPfCycleFold(button) {
+      const body = button && button.closest('.desk-pane-body, .pfd-body');
+      const next = CMD_PF_FOLDS[(CMD_PF_FOLDS.indexOf(cmdPfFold()) + 1) % CMD_PF_FOLDS.length];
+      cmdStoreSet(CMD_PF_FOLD_KEY, next);
+      // The Project file's folds are the JSON keys; a Commander card's is its session id.
+      for (const k of [...cmdFolds.keys()]) if (k[0] === '[') cmdFolds.delete(k);
+      cmdPfRepaint();
+      if (body) body.querySelector('.cmd-pf-fold')?.focus({preventScroll: true});
+    }
+
+    // A fold turned back to what the mode would draw is no longer the reader's own.
+    function cmdFoldNote(key, el) {
+      if (String(el.open) === el.dataset.def) cmdFolds.delete(key);
+      else cmdFolds.set(key, el.open);
+    }
+
+    // The Project file's own text size, on the same scale as the sidebar's text menu.
+    function cmdPfFontRow() {
+      return typeof DESK_TEXT !== 'undefined' ? DESK_TEXT.find(r => r.key === 'herdr_cmd_pf_font') : null;
+    }
+
+    function cmdPfFont(step, button) {
+      const row = cmdPfFontRow();
+      if (!row) return;
+      deskSetTextSize(row, deskTextSize(row) + step, true);
+      const body = button && button.closest('.desk-pane-body, .pfd-body');
+      cmdPfRepaint();
+      if (body) body.querySelector(`.cmd-pf-font[data-step="${step}"]`)?.focus({preventScroll: true});
+    }
+
+    // Back and forward between a Project file and the documents it links to, in the switchable
+    // column where a link opens. This visit only, like a browser tab's history.
+    let cmdNav = {list: [], at: -1};
+
+    function cmdNavStep(from, to) {
+      if (cmdNav.list[cmdNav.at] !== from) cmdNav = {list: [from], at: 0};
+      if (from === to) return;
+      cmdNav.list = cmdNav.list.slice(0, cmdNav.at + 1).concat(to);
+      cmdNav.at = cmdNav.list.length - 1;
+    }
+
+    function cmdNavGo(step) {
+      const at = cmdNav.at + step;
+      if (at < 0 || at >= cmdNav.list.length) return;
+      cmdNav.at = at;
+      const key = cmdNav.list[at];
+      if (cmdPfPhone()) pfdShow(key);
+      else deskOpen('project', key, cmdTabLabel(key, typeof projects !== 'undefined' ? projects : []));
+      cmdAskProjectFile(key, false);
+    }
+
+    // What every Project file head carries on its right, before the views: back and forward, then
+    // the text size.
+    function cmdPfCommonTools(key) {
+      const here = cmdNav.list[cmdNav.at] === key;
+      const back = here && cmdNav.at > 0, fwd = here && cmdNav.at < cmdNav.list.length - 1;
+      const row = cmdPfFontRow();
+      const size = row ? deskTextSize(row) : null;
+      return '<span class="cmd-pf-nav" role="group" aria-label="History">'
+        + `<button class="cmd-pf-btn" onclick="cmdNavGo(-1)"${back ? '' : ' disabled'}`
+        + ` title="Back" aria-label="Back">${cmdPfIcon('<polyline points="15 18 9 12 15 6" />')}</button>`
+        + `<button class="cmd-pf-btn" onclick="cmdNavGo(1)"${fwd ? '' : ' disabled'}`
+        + ` title="Forward" aria-label="Forward">${cmdPfIcon('<polyline points="9 18 15 12 9 6" />')}</button></span>`
+        + (row ? '<span class="cmd-pf-nav" role="group" aria-label="Text size">'
+          + `<button class="cmd-pf-btn cmd-pf-font" data-step="-1" onclick="cmdPfFont(-1,this)"`
+          + `${size <= DESK_TEXT_MIN ? ' disabled' : ''} title="Smaller text" aria-label="Smaller text">A−</button>`
+          + `<button class="cmd-pf-btn cmd-pf-font" data-step="1" onclick="cmdPfFont(1,this)"`
+          + `${size >= DESK_TEXT_MAX ? ' disabled' : ''} title="Larger text · ${size}px now"`
+          + ` aria-label="Larger text">A+</button></span>` : '');
+    }
+
+    function cmdOpenDocTab(pid, path) {
+      const key = cmdDocKey(pid, path);
+      const tabKey = deskTabKey('project', key);
+      const lay = deskConvLayout(deskSelectedConv);
+      lay.closed = lay.closed.filter(k => k !== tabKey);
+      deskRememberExtra({kind: 'project', key: key, label: cmdTabLabel(key, projects)});
+      deskComputeTabs();
+      deskSaveLayout();
+      deskRenderTabs();
+      cmdAskProjectFile(key, true);
+    }
+
+    // A linked document's own menu: where it opens. The browser's menu has nothing to offer a
+    // button that is not a link.
+    function cmdDocMenu(e) {
+      const chip = e.target.closest('.cmd-doc[data-path], .cmd-doc-link[data-path]');
+      if (!chip || typeof deskMenuOpen !== 'function') return false;
+      const pid = chip.dataset.pid, path = chip.dataset.path;
+      deskMenuOpen(e.clientX, e.clientY, [
+        {label: path},
+        {label: 'Open here', run: () => cmdOpenDoc(pid, path, false, chip)},
+        {label: 'Open in a new tab', hint: 'on the strip, behind this one', run: () => cmdOpenDocTab(pid, path)},
+        {label: 'Open in a column of its own', run: () => cmdOpenDoc(pid, path, true)},
+      ]);
+      return true;
+    }
+
+    // A relative link `markdownHtml` left inert, made a link to the document it names when it
+    // names one; otherwise its own words, as before. A button, so a keyboard reaches it.
+    function cmdDocLinks(html, pid, base) {
+      return html.replace(/<span class="md-rel" data-href="([^"]*)">([\s\S]*?)<\/span>/g, (_all, href, text) => {
+        const path = cmdDocResolve(base, href.replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+          .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
+        if (!path) return text;
+        return `<button type="button" class="cmd-doc-link" title="${escapeHtml(path)}"`
+          + ` data-pid="${escapeHtml(pid)}" data-path="${escapeHtml(path)}"`
+          + ` onclick="cmdDocLinkClick(event,this)">${text}</button>`;
+      });
+    }
+
+    // Here, as a link does; Cmd/Ctrl for a tab behind this one, Shift for a column of its own.
+    function cmdDocLinkClick(e, el) {
+      const pid = el.dataset.pid, path = el.dataset.path;
+      if (e && (e.metaKey || e.ctrlKey) && !cmdPfPhone()) cmdOpenDocTab(pid, path);
+      else cmdOpenDoc(pid, path, !!(e && e.shiftKey), el);
+    }
+
+    // A drawn box rather than a glyph, so done is a green tick in every theme and font.
+    const CMD_TASK_MARK = {todo: '', doing: '', done: '✓', dropped: '✕'};
+    function cmdMark(status) {
+      const s = CMD_TASK_MARK[status] === undefined ? 'todo' : status;
+      return `<span class="cmd-task-mark cmd-check" data-status="${s}" role="img" aria-label="${s}">${CMD_TASK_MARK[s]}</span>`;
+    }
+
+    // A linked document, by its last path component; the whole path is the tooltip, and a press
+    // opens it read-only in a column. The relay decides which paths it will read.
+    function cmdDocChip(pid, path, primary) {
+      const name = String(path).split('/').pop() || path;
+      const args = escapeHtml(JSON.stringify(pid) + ',' + JSON.stringify(String(path)));
+      return `<button class="cmd-doc${primary ? ' plan' : ''}" title="${escapeHtml(path)}"`
+        + ` data-pid="${escapeHtml(pid)}" data-path="${escapeHtml(String(path))}"`
+        + ` onclick="cmdOpenDoc(${args},false,this)">${primary ? docSign(12) + ' ' : ''}${escapeHtml(name)}</button>`;
+    }
+
+    function cmdTaskHtml(t, mentions, pid, attrs) {
+      const by = (mentions && t.id && mentions[t.id]) || [];
+      const convs = typeof readConvIndex === 'function' ? readConvIndex() : [];
+      return `<li class="cmd-task" data-status="${t.status}"${attrs || ''}>`
+        + cmdMark(t.status)
+        + (t.id ? `<span class="cmd-task-id">${escapeHtml(t.id)}</span>` : '')
+        + (t.phase ? `<span class="cmd-task-phase">${escapeHtml(t.phase)}</span>` : '')
+        + `<span class="cmd-task-text">${escapeHtml(t.text)}`
+        + (t.plan ? cmdDocChip(pid, t.plan, true) : '')
+        + (t.see || []).map(p => cmdDocChip(pid, p)).join('')
+        + by.map(s => `<button class="cmd-mention" title="Open the room of the Commander whose scope names ${escapeHtml(t.id)}"`
+          + ` onclick="cmdOpenRoom(${escapeHtml(JSON.stringify(s.conversation || ''))})">`
+          + `mentioned by ${escapeHtml(cmdRoomName(s.conversation, convs))}</button>`).join('')
+        + '</span></li>';
+    }
+
+    function cmdRoadmapHtml(text, pid, focus) {
+      const parsed = cmdParseProjectFile(text);
+      const map = cmdRoadmap(parsed);
+      const under = cmdFocusPhase(parsed);
+      const mentions = cmdMentions(typeof cmdSessions !== 'undefined' ? cmdSessions : [], pid);
+      const task = t => cmdTaskHtml(t, mentions, pid, cmdFocusAttr(focus === undefined ? null : focus, t.phase));
+      if (!map.categories.length && !map.loose.length) {
+        return '<p class="desk-empty">No roadmap in this file yet. The Roadmap view reads '
+          + '<code>## Roadmap</code> and the tasks under <code>## Phases</code>.</p>';
+      }
+      // Auto opens a feature with a slice in the phase under way.
+      const feature = f => `<details class="cmd-feature"`
+        + cmdFoldAttrs(JSON.stringify(['feature', pid, f.id]), !!under && f.tasks.some(t => t.phase === under)) + '>'
+        + `<summary><span class="cmd-feature-id">${escapeHtml(f.id)}</span>`
+        + `<span class="cmd-feature-name">${escapeHtml(f.name)}</span>`
+        + `<span class="cmd-feature-count">${f.total ? f.done + '/' + f.total : 'no slices'}</span></summary>`
+        + (f.line || f.see.length ? `<div class="cmd-feature-line">${f.line ? cmdDocLinks(markdownHtml(f.line), pid, '') : ''}`
+          + f.see.map(p => cmdDocChip(pid, p)).join('') + '</div>' : '')
+        + '<ul class="cmd-tasks">'
+        + f.closed.map(c => '<li class="cmd-task cmd-legacy">'
+          + `<span class="cmd-task-phase">${escapeHtml(c.phase)}</span>`
+          + `<span class="cmd-task-text">${c.count} ${escapeHtml(c.unit)}, legacy summary</span></li>`).join('')
+        + f.tasks.map(task).join('') + '</ul></details>';
+      return map.categories.map(c => '<section class="cmd-category">'
+        + (c.name ? `<h3>${escapeHtml(c.name)}</h3>` : '') + c.features.map(feature).join('')
+        + '</section>').join('')
+        + (map.loose.length ? '<section class="cmd-category"><h3>No feature on the roadmap</h3>'
+          + `<ul class="cmd-tasks">${map.loose.map(task).join('')}</ul></section>` : '');
+    }
+
+    // A fold's `open`, what the mode alone would draw, and the hand-turn note.
+    function cmdFoldAttrs(key, auto) {
+      const mode = cmdPfFold();
+      const def = mode === 'expand' || (mode === 'auto' && auto);
+      const open = cmdFolds.has(key) ? cmdFolds.get(key) : def;
+      return `${open ? ' open' : ''} data-def="${def}"`
+        + ` ontoggle="cmdFoldNote(${escapeHtml(JSON.stringify(key))},this)"`;
+    }
+
+    // What focus mode says about one phase: nothing when it is off, else focused or greyed.
+    function cmdFocusAttr(focus, phase) {
+      if (focus === null) return '';
+      return phase === focus ? ' data-focus="1"' : ' data-dim="1"';
+    }
+
+    function cmdProgressHtml(done, total) {
+      const pct = total ? Math.round(100 * done / total) : 0;
+      return `<span class="cmd-progress" title="${done} of ${total} done">`
+        + `<span class="cmd-progress-bar"><span style="width:${pct}%"></span></span>`
+        + `<span class="cmd-progress-n">${done}/${total}</span></span>`;
+    }
+
+    // Tree: a fold per phase, its slices under it, the Backlog last. A finished, collapsed phase is
+    // one line saying how many it held.
+    function cmdTreeHtml(doc, pid, focus) {
+      const mentions = cmdMentions(typeof cmdSessions !== 'undefined' ? cmdSessions : [], pid);
+      const under = cmdFocusPhase(doc);
+      // Auto opens the phase under way and nothing else.
+      const node = (id, name, tasks, collapsed, total) => {
+        const live = tasks.filter(t => t.status !== 'dropped');
+        const done = collapsed ? total : live.filter(t => t.status === 'done').length;
+        const all = collapsed ? total : live.length;
+        return '<details class="cmd-tree-phase"'
+          + cmdFoldAttrs(JSON.stringify(['project', pid, id]), !!under && id === under)
+          + `${cmdFocusAttr(focus, id)} data-done="${all && done === all ? 1 : 0}">`
+          + `<summary><span class="cmd-tree-caret" aria-hidden="true"></span>`
+          + (id && id !== 'backlog' ? `<span class="cmd-tree-id">${escapeHtml(id)}</span>` : '')
+          + `<span class="cmd-tree-name">${escapeHtml(name)}</span>`
+          + (collapsed ? '<span class="cmd-tree-closed">✓ collapsed</span>' : '')
+          + cmdProgressHtml(done, all) + '</summary>'
+          + (tasks.length ? '<ul class="cmd-tasks">' + tasks.map(t => cmdTaskHtml(
+            Object.assign({}, t, {phase: ''}), mentions, pid)).join('') + '</ul>' : '')
+          + '</details>';
+      };
+      const phases = doc.phases.map(p => node(p.id, p.name, p.tasks, p.collapsed && !p.tasks.length, p.total));
+      if (doc.backlog.length) phases.push(node('backlog', 'Backlog', doc.backlog, false, 0));
+      return phases.length ? `<div class="cmd-pf-tree">${phases.join('')}</div>`
+        : '<p class="desk-empty">No phases in this file yet.</p>';
+    }
+
+    // Table: every slice as one row, in file order, the Backlog last.
+    function cmdTableHtml(doc, pid, focus) {
+      const tasks = doc.phases.flatMap(p => p.tasks).concat(doc.backlog);
+      if (!tasks.length) return '<p class="desk-empty">No slices in this file yet.</p>';
+      const mentions = cmdMentions(typeof cmdSessions !== 'undefined' ? cmdSessions : [], pid);
+      const row = t => `<tr data-status="${t.status}"${cmdFocusAttr(focus, t.phase)}>`
+        + `<td>${cmdMark(t.status)}</td>`
+        + `<td class="cmd-table-id">${escapeHtml(t.id)}</td>`
+        + `<td class="cmd-table-phase">${escapeHtml(t.phase === 'backlog' ? 'Backlog' : t.phase || '')}</td>`
+        + `<td class="cmd-table-features">${t.features.map(f => `<span class="cmd-feature-tag">${escapeHtml(f)}</span>`).join('')}</td>`
+        + `<td class="cmd-table-text">${escapeHtml(t.text)}`
+        + (mentions[t.id] ? ` <span class="cmd-table-by">· ${mentions[t.id].length} Commander</span>` : '')
+        + '</td>'
+        + `<td class="cmd-table-links">${t.plan ? cmdDocChip(pid, t.plan, true) : ''}`
+        + (t.see || []).map(x => cmdDocChip(pid, x)).join('') + '</td></tr>';
+      return '<div class="cmd-table-wrap"><table class="cmd-table"><thead><tr>'
+        + '<th aria-label="Status"></th><th>Slice</th><th>Phase</th><th>Features</th><th>What</th><th>Links</th>'
+        + `</tr></thead><tbody>${tasks.map(row).join('')}</tbody></table></div>`;
+    }
+
+    // Text: the file as Markdown, a section per phase so focus can grey the others, and the
+    // checkboxes Markdown leaves as `[x]` drawn as the other views draw them.
+    function cmdTextHtml(text, focus, pid) {
+      const marks = {' ': 'todo', '~': 'doing', x: 'done', X: 'done', '-': 'dropped'};
+      return cmdTextChunks(text).map(c => {
+        const html = cmdDocLinks(markdownHtml(c.text), pid, '').replace(/<li>\[([ ~xX-])\]\s*/g,
+          (_all, m) => `<li class="cmd-md-task" data-status="${marks[m]}">${cmdMark(marks[m])}`);
+        return c.phase ? `<section class="cmd-md-phase"${cmdFocusAttr(focus, c.phase)}>${html}</section>` : html;
+      }).join('');
+    }
+
+    // A linked document, drawn read-only: no views, only the path, when it was edited and ↻.
+    function cmdDocHtml(key, doc) {
+      const held = cmdFiles.get(key);
+      const when = held && held.mtime && typeof fmtAgo === 'function'
+        ? `<span class="cmd-pf-when">edited ${escapeHtml(fmtAgo(new Date(held.mtime)))}</span>` : '';
+      const head = `<div class="cmd-pf-head"><code class="cmd-pf-path">${escapeHtml(doc.path)}</code>${when}`
+        + `<span class="cmd-pf-tools">${cmdPfCommonTools(key)}`
+        + '<button class="cmd-pf-btn" title="Read it again" aria-label="Read it again"'
+        + ` onclick="cmdPfRefresh(${escapeHtml(JSON.stringify(key))})">${cmdPfIcon('<path d="M21 12a9 9 0 1 1-2.64-6.36" /><polyline points="21 3 21 9 15 9" />')}</button></span></div>`;
+      let body;
+      if (!held) body = '<p class="desk-empty">Reading…</p>';
+      else if (held.missing) body = '<p class="desk-empty">There is no such file in this Project.</p>';
+      else if (held.error) {
+        body = `<p class="desk-empty">This document could not be read: ${escapeHtml(
+          {unknown_project: 'this relay knows no such Project', remote: 'the Project is on another host',
+            bad_path: 'only Markdown under .workflow/ or docs/, and the root README.md, can be opened here',
+            unreadable: 'the relay could not open it — its log says why'}[held.error] || held.error)}.</p>`;
+      } else body = `<div class="cmd-pf-md">${cmdDocLinks(markdownHtml(held.text), doc.pid, doc.path)}</div>`;
+      return `<div class="cmd-pf" data-view="doc" data-key="${escapeHtml(key)}">${head}<div class="cmd-pf-body">${body}</div></div>`;
+    }
+
+    function cmdProjectHtml(key) {
+      const doc = cmdTabDoc(key);
+      if (doc.path !== null) return cmdDocHtml(key, doc);
+      const pid = key;
+      const held = cmdFiles.get(pid);
+      const view = cmdPfView();
+      const q = escapeHtml(JSON.stringify(pid));
+      const btn = (v, label) => `<button class="cmd-pf-btn" aria-pressed="${view === v}"`
+        + ` onclick="cmdPfSetView('${v}',this)">${label}</button>`;
+      const focusOn = cmdPfFocus();
+      const when = held && held.mtime && typeof fmtAgo === 'function'
+        ? `<span class="cmd-pf-when">edited ${escapeHtml(fmtAgo(new Date(held.mtime)))}</span>` : '';
+      // The column's own header already names the file and the Project.
+      const fold = cmdPfFold();
+      const nextFold = CMD_PF_FOLDS[(CMD_PF_FOLDS.indexOf(fold) + 1) % CMD_PF_FOLDS.length];
+      const head = `<div class="cmd-pf-head">${when}`
+        + `<span class="cmd-pf-tools">${cmdPfCommonTools(pid)}`
+        + '<span class="cmd-pf-views" role="group" aria-label="View">'
+        + btn('tree', 'Tree') + btn('table', 'Table') + btn('roadmap', 'Roadmap') + btn('text', 'Text')
+        + '</span>'
+        // Only the two views that fold.
+        + (view === 'tree' || view === 'roadmap'
+          ? `<button class="cmd-pf-btn cmd-pf-fold" data-fold-mode="${fold}" onclick="cmdPfCycleFold(this)"`
+            + ` title="${{auto: 'Only the phase under way is open', expand: 'Every fold is open',
+              collapse: 'Every fold is shut'}[fold]} · press for ${nextFold}"`
+            + ` aria-label="Folds: ${fold}. Press for ${nextFold}">${CMD_PF_FOLD_FACE[fold]}</button>` : '')
+        + `<button class="cmd-pf-btn cmd-pf-focus" aria-pressed="${focusOn}" onclick="cmdPfToggleFocus(this)"`
+        + ` title="Grey every phase but the one under way, and scroll to it">${cmdPfIcon('<circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="3" fill="currentColor" />')} Focus</button>`
+        + `<button class="cmd-pf-btn" title="Read it again" aria-label="Read it again"`
+        + ` onclick="cmdPfRefresh(${q})">${cmdPfIcon('<path d="M21 12a9 9 0 1 1-2.64-6.36" /><polyline points="21 3 21 9 15 9" />')}</button></span></div>`;
+      let body;
+      if (!held) body = '<p class="desk-empty">Reading PROJECT.md…</p>';
+      else if (held.missing) body = '<p class="desk-empty">This Project has no PROJECT.md.</p>';
+      else if (held.error) {
+        body = `<p class="desk-empty">PROJECT.md could not be read: ${escapeHtml(
+          {unknown_project: 'this relay knows no such Project', remote: 'the Project is on another host',
+            unreadable: 'the relay could not open it — its log says why'}[held.error] || held.error)}.</p>`;
+      } else {
+        const doc = cmdParseProjectFile(held.text);
+        const focus = focusOn ? cmdFocusPhase(doc) || null : null;
+        body = view === 'roadmap' ? cmdRoadmapHtml(held.text, pid, focus)
+          : view === 'tree' ? cmdTreeHtml(doc, pid, focus)
+            : view === 'table' ? cmdTableHtml(doc, pid, focus)
+              : `<div class="cmd-pf-md">${cmdTextHtml(held.text, focus, pid)}</div>`;
+      }
+      return `<div class="cmd-pf" data-view="${view}" data-key="${escapeHtml(pid)}"${focusOn ? ' data-focus-mode="1"' : ''}>`
+        + `${head}<div class="cmd-pf-body">${body}</div></div>`;
+    }
+
+    // --- the sidebar ---
+
+    function cmdData() {
+      return {
+        convs: typeof readConvIndex === 'function' ? readConvIndex() : [],
+        panes: typeof agents !== 'undefined' ? agents : [],
+        projs: typeof projects !== 'undefined' ? projects : [],
+        sessions: typeof cmdSessions !== 'undefined' ? cmdSessions : [],
+        arbitrations: typeof arbSessions !== 'undefined' ? arbSessions : [],
+        past: typeof cmdPast !== 'undefined' ? cmdPast : [],
+        bench: typeof benchProjects !== 'undefined' && benchProjects ? benchProjects : {},
+        held: typeof convActivityHeld === 'function' ? (convActivityHeld().items || {}) : {},
+      };
+    }
+
+    function cmdDot(color, says, hollow) {
+      return `<span class="mock-dot cmd-dot${hollow ? ' ended' : ''}" style="background:${color}"`
+        + ` role="img" title="${escapeHtml(says)}" aria-label="${escapeHtml(says)}"></span>`;
+    }
+
+    const CMD_STATE_COLOR = {running: 'var(--dot-live)', paused: 'var(--dot-quiet)',
+      ended: 'var(--dot-cold)'};
+
+    function cmdQuiet(at) {
+      return at && typeof fmtAgo === 'function' ? fmtAgo(new Date(at)) : '';
+    }
+
+    function cmdRailHtml(data) {
+      let rows = cmdRailRows(data.projs, data.panes,
+        cmdRoomsByProject(data.convs, data.panes, data.projs, data.sessions), cmdToggles);
+      if (cmdRailHeld) {
+        const at = new Map(cmdRailHeld.map((id, i) => [id, i]));
+        const rank = r => at.has(r.id) ? at.get(r.id) : at.size;
+        rows = rows.map((r, i) => ({r, i})).sort((a, b) => rank(a.r) - rank(b.r) || a.i - b.i).map(x => x.r);
+      } else rows = cmdRailSort(rows, cmdUsed);
+      if (!rows.length) {
+        return '<div class="mock-space"><div><small>'
+          + (data.projs.length ? 'nothing live — see ⋯' : 'no Projects on this relay') + '</small></div></div>';
+      }
+      const bench = typeof benchProjects !== 'undefined' && benchProjects ? benchProjects : {};
+      return rows.map(r => {
+        const id = escapeHtml(r.id);
+        const icons = r.unplaced || !cmdToggles.icons ? '' : '<span class="cmd-rail-icons">'
+          + (cmdCommanders(data.sessions, r.id, data.convs, data.held).all.length
+            ? `<button class="cmd-icon" data-act="cmd" title="Open the last active Commander's room"`
+              + ` aria-label="Commander"><svg viewBox="0 0 24 24" width="13" height="13" fill="none"`
+              + ` stroke="currentColor" stroke-width="2" stroke-linecap="round"`
+              + ` stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12" /></svg></button>` : '')
+          + (bench[r.id] ? `<button class="cmd-icon" data-act="bench" title="Open the bench room"`
+            + ` aria-label="Bench">${benchSign(13)}</button>` : '')
+          + `<button class="cmd-icon" data-act="file" title="Open PROJECT.md · double click: a column of its own"`
+            + ` aria-label="Project file">${docSign(13)}</button></span>`;
+        return `<div class="cmd-rail-row${r.id === cmdSelected ? ' sel' : ''}" data-pid="${id}"`
+          + ` role="button" tabindex="0" aria-pressed="${r.id === cmdSelected}">`
+          + '<span class="cmd-rail-line">'
+          + cmdDot(r.live ? 'var(--dot-live)' : 'var(--dot-cold)', r.live ? 'live' : 'nothing running', !r.live)
+          + `<span class="cmd-rail-name">${escapeHtml(r.label)}</span></span>${icons}</div>`;
+      }).join('');
+    }
+
+    // One badge per agent on a card: its dot, its harness, and its role. A press opens the room
+    // with the composer addressed to it; a hollow dot is a member whose agent is not up.
+    function cmdBadgeHtml(room, m, panes) {
+      const pane = m.aid ? panes.find(p => p.aid === m.aid) : null;
+      const away = !pane;
+      const dot = cmdDot(pane ? statusColor(pane) : 'var(--dot-cold)',
+        pane ? (pane.status || 'idle') : 'away', away);
+      const kind = pane && typeof paneBadge === 'function' ? paneBadge(pane, false) : agentBadge(m.agent || '?');
+      return `<button class="cmd-badge" data-room="${escapeHtml(room || '')}" data-aid="${escapeHtml(m.aid || '')}"`
+        + ` title="${escapeHtml(m.label || m.role || m.aid || '')}">${dot}${kind}`
+        + `<span class="cmd-badge-role">${escapeHtml(m.role || m.label || '')}</span></button>`;
+    }
+
+    function cmdRoomName(id, convs) {
+      const c = convs.find(x => x.id === id);
+      return (c && c.name) || id || '—';
+    }
+
+    function cmdCardHtml(node, data, depth) {
+      const s = node.session;
+      const room = s.conversation || '';
+      const members = Object.values(s.members || {});
+      const fold = cmdFolds.has(s.id) ? cmdFolds.get(s.id) : cmdToggles.unfold;
+      const hasTree = members.length || node.children.length;
+      const caret = hasTree ? `<button class="cmd-caret" data-fold="${escapeHtml(s.id)}"`
+        + ` aria-expanded="${fold}" aria-label="${fold ? 'Fold' : 'Unfold'} its tree">${fold ? '▾' : '▸'}</button>`
+        : '<span class="cmd-caret-gap"></span>';
+      const coord = s.coordinator && s.coordinator.aid
+        ? cmdBadgeHtml(room, {aid: s.coordinator.aid, role: 'commander'}, data.panes) : '';
+      const general = s.tier === 'general' ? '<span class="cmd-general">★</span>' : '';
+      const head = `<div class="cmd-card-head" data-room="${escapeHtml(room)}" role="button" tabindex="0">${caret}`
+        + cmdDot(CMD_STATE_COLOR[s.state] || 'var(--dot-cold)', s.state || '', s.state === 'ended')
+        + `${general}<span class="cmd-card-name">${escapeHtml(cmdRoomName(room, data.convs))}</span>`
+        // Paused is the room rows' chip, flag and all, rather than one more grey word: it is the
+        // one state that will not change by itself.
+        + (s.state === 'paused' && typeof cmdSessionMark === 'function'
+          ? `<span class="cmd-card-state">${roomMarkHtml(cmdSessionMark(s))}</span>`
+          : `<span class="cmd-card-state">${escapeHtml(s.state || '')}</span>`) + '</div>';
+      const row2 = cmdToggles.members && !cmdToggles.compact
+        ? `<div class="cmd-card-badges">${coord}${members.map(m => cmdBadgeHtml(room, m, data.panes)).join('')}</div>`
+        : '';
+      const recipe = s.recipe && s.recipe.label && cmdToggles.recipe && !cmdToggles.compact
+        ? `<div class="cmd-card-recipe">recipe · ${escapeHtml(s.recipe.label)}</div>` : '';
+      const tree = fold && hasTree ? '<div class="cmd-tree">'
+        + members.map(m => `<div class="cmd-tree-row">${cmdBadgeHtml(room, m, data.panes)}`
+          + `<span class="cmd-tree-label">${escapeHtml(m.label || '')}</span></div>`).join('')
+        + node.children.map(c => cmdCardHtml(c, data, depth + 1)).join('') + '</div>' : '';
+      return `<div class="cmd-card${depth ? ' cmd-card-child' : ''}" data-session="${escapeHtml(s.id)}">`
+        + head + row2 + recipe + tree + '</div>';
+    }
+
+    // `again` is the room's last ended Commander, which marks the line and is what Start again
+    // on its menu sends.
+    function cmdRoomLineHtml(conv, live, seen, again) {
+      return `<div class="cmd-room" data-room="${escapeHtml(conv.id)}"`
+        + (again ? ` data-again="${escapeHtml(again)}"` : '') + ' role="button" tabindex="0">'
+        + cmdDot(live ? 'var(--dot-live)' : 'var(--dot-cold)', live ? 'live' : 'nothing running', !live)
+        + (again ? '<span class="cmd-room-mark" title="A Commander ran here" aria-label="A Commander ran here">⌘</span>' : '')
+        + `<span class="cmd-room-name">${escapeHtml(conv.name || conv.id)}</span>`
+        + (typeof roomSessionMarkHtml === 'function' ? roomSessionMarkHtml(conv.id) : '')
+        + (live ? '' : `<span class="cmd-room-quiet">${escapeHtml(cmdQuiet(seen))}</span>`) + '</div>';
+    }
+
+    function cmdBenchHtml(pid, view, data) {
+      const offered = typeof benchProjects !== 'undefined' && benchProjects && Array.isArray(benchProjects[pid]);
+      const entries = offered ? benchProjects[pid] : [];
+      if (!offered && !view.bench) return '';
+      const room = 'c_bench_' + pid;
+      const badges = entries.map(e => {
+        if (e.state === 'linked') {
+          return `<span class="cmd-badge" data-state="linked" title="${escapeHtml(BENCH_LINK_TITLE)}">`
+            + cmdDot('var(--dot-cold)', 'linked', true) + agentBadge('remote')
+            + `<span class="cmd-badge-role">${escapeHtml(e.label || e.name)}</span></span>`;
+        }
+        const pane = e.aid ? data.panes.find(p => p.aid === e.aid) : null;
+        const dot = cmdDot(pane ? statusColor(pane) : 'var(--dot-cold)', e.state || '', !pane);
+        const kind = typeof configBadge === 'function' ? configBadge(e.kind || '?', e.config) : agentBadge(e.kind || '?');
+        return `<button class="cmd-badge" data-bench="${escapeHtml(e.name)}" data-aid="${escapeHtml(pane ? e.aid : '')}"`
+          + ` data-room="${escapeHtml(room)}" title="${escapeHtml(pane ? 'Open its room'
+            : 'Press twice: start or bring it back')}">${dot}${kind}`
+          + `<span class="cmd-badge-role">${escapeHtml(e.label || e.name)}</span></button>`;
+      }).join('');
+      return `<div class="cmd-card cmd-bench" data-session="">`
+        + `<div class="cmd-card-head" data-room="${escapeHtml(view.bench ? room : '')}">`
+        + '<span class="cmd-caret-gap"></span><span class="cmd-bench-mark">' + benchSign(15) + '</span>'
+        + '<span class="cmd-card-name">bench</span></div>'
+        + (cmdToggles.compact ? '' : `<div class="cmd-card-badges">${badges}</div>`)
+        + (cmdToggles.compact || typeof benchPickHtml !== 'function' ? ''
+          : entries.filter(e => !e.aid).map(e => `<div class="cmd-bench-pick">`
+            + `<span class="cmd-badge-role">${escapeHtml(e.label || e.name)}</span>`
+            + `${benchPickHtml(pid, e)}</div>`).join(''))
+        + (cmdToggles.compact || typeof benchAddOpen !== 'function' ? ''
+          : '<button type="button" class="cmd-bench-add" data-bench-add title="Add a seat of this Project\'s own">+ seat</button>')
+        // The whole bench as one list: who holds each seat, and which running agents could.
+        + (cmdToggles.compact || typeof benchSheetOpen !== 'function' ? ''
+          : '<button type="button" class="cmd-bench-add" data-bench-sheet title="Every seat and who holds it">Manage…</button>')
+        + '</div>';
+    }
+
+    function cmdAgentsHtml(data) {
+      if (cmdSelected === null || (cmdSelected && !data.projs.some(p => p.id === cmdSelected))) {
+        return '<div class="mock-space"><div><small>pick a Project on the left</small></div></div>';
+      }
+      const pid = cmdSelected;
+      const view = cmdProjectView(pid, data, cmdToggles);
+      const band = label => `<div class="cmd-band">${label}</div>`;
+      const parts = [];
+      if (pid) {
+        parts.push(view.cards.map(n => cmdCardHtml(n, data, 0)).join('')
+          || '<div class="cmd-none">No Commander running in this Project.</div>');
+        if (cmdToggles.bench) parts.push(cmdBenchHtml(pid, view, data));
+      }
+      if (view.rooms.length) {
+        parts.push(band(pid ? 'rooms' : 'rooms naming no Project')
+          + view.rooms.map(r => cmdRoomLineHtml(r.conv, r.live, r.seen, cmdLastEnded(data, r.conv.id))).join(''));
+      }
+      if (view.ended.length) {
+        parts.push(`<details class="cmd-ended"${cmdEndedOpen ? ' open' : ''}>`
+          + `<summary class="cmd-band">ended Commanders (${view.ended.length})</summary>`
+          + view.ended.map(s => {
+            const conv = data.convs.find(c => c.id === s.conversation);
+            return conv ? cmdRoomLineHtml(conv, cmdRoomLive(conv, data.panes), cmdRoomSeen(conv), s.id)
+              : `<div class="cmd-room cmd-room-gone">${escapeHtml(s.conversation || s.id)}</div>`;
+          }).join('') + '</details>');
+      }
+      if (view.available.length) {
+        parts.push(`<details class="cmd-available"${cmdAvailableOpen ? ' open' : ''}>`
+          + `<summary class="cmd-band">available agents (${view.available.length})</summary>`
+          + '<div class="cmd-card-badges">' + view.available.map(p => {
+            const kind = typeof paneBadge === 'function' ? paneBadge(p, false) : agentBadge(p.agent || '?');
+            const label = typeof paneLabel === 'function' ? paneLabel(p) : (p.name || p.aid);
+            return `<button class="cmd-badge" data-pane="${escapeHtml(p.aid)}" title="Open its terminal">`
+              + cmdDot(statusColor(p), p.status || 'idle', false) + kind
+              + `<span class="cmd-badge-role">${escapeHtml(label)}</span></button>`;
+          }).join('') + '</div></details>');
+      }
+      return parts.join('');
+    }
+
+    // The newest ended Commander over a room, or ''.
+    function cmdLastEnded(data, room) {
+      const s = (data.past || []).find(x => x.conversation === room && (x.kind || 'commander') === 'commander');
+      return s ? s.id : '';
+    }
+
+    function cmdGeneralHtml(data) {
+      const tree = cmdGeneral(data.sessions);
+      if (!tree) {
+        return '<div class="mock-space"><div><small>no General is running</small>'
+          + '<button type="button" class="badge pick on cmd-general-start" data-arm-key="cmd-general"'
+          + ' onclick="cmdGeneralPress(this)">Start the General</button></div></div>';
+      }
+      return cmdCardHtml(tree, data, 0);
+    }
+
+    function cmdRender() {
+      if (cmdPfPhone()) { pfdSync(); pfdRender(); }
+      if (!CMD_PAGE) return;
+      const rail = document.getElementById('cmdRailRows');
+      const panel = document.getElementById('cmdAgentRows');
+      if (!rail || !panel) return;
+      const data = cmdData();
+      document.getElementById('desk').classList.toggle('cmd-compact', cmdToggles.compact);
+      paintList(rail, cmdRailHtml(data));
+      paintList(panel, cmdTab === 'general' ? cmdGeneralHtml(data) : cmdAgentsHtml(data));
+      for (const b of document.querySelectorAll('#cmdAgents [data-cmd-tab]')) {
+        b.setAttribute('aria-selected', String(b.dataset.cmdTab === cmdTab));
+      }
+    }
+
+    // --- opening things ---
+
+    function cmdOpenRoom(id, split, aid) {
+      if (cmdPfPhone()) { pfdOpenRoom(id); return; }
+      const conv = id && readConvIndex().find(c => c.id === id);
+      if (!conv) { showToast('That room is not in the conversation index yet.'); return; }
+      if (aid) deskTargets.set(id, aid);
+      deskSelectConv(id);
+      if (split) deskOpenSplit('conversation', id, conv.name || id);
+      else deskOpen('conversation', id, conv.name || id);
+    }
+
+    function cmdOpenFile(pid, split) {
+      const label = cmdTabLabel(pid, projects);
+      if (split) deskOpenSplit('project', pid, label);
+      else deskOpen('project', pid, label);
+      cmdAskProjectFile(pid, true);
+    }
+
+    // `from` is the link pressed, when it was one inside a Project file: that step is what Back
+    // walks back over.
+    function cmdOpenDoc(pid, path, split, from) {
+      if (cmdPfPhone()) split = false;
+      const key = cmdDocKey(pid, path);
+      const label = cmdTabLabel(key, typeof projects !== 'undefined' ? projects : []);
+      const src = from && from.closest && from.closest('.cmd-pf[data-key]');
+      if (!split && src) cmdNavStep(src.dataset.key, key);
+      if (cmdPfPhone()) pfdShow(key);
+      else if (split) deskOpenSplit('project', key, label);
+      else deskOpen('project', key, label);
+      cmdAskProjectFile(key, true);
+    }
+
+    function cmdNoteUse(pid, fields) {
+      cmdUsed[pid] = Object.assign({}, cmdUsed[pid], fields);
+      cmdStoreSet(CMD_USED_KEY, JSON.stringify(cmdUsed));
+    }
+
+    // Picking a Project brings back the room, and so the columns, it had when it was last left;
+    // the first time, its last active Commander's room or its newest room. A Project with no room
+    // leaves the columns as they are.
+    function cmdSelect(pid) {
+      if (cmdSelected === pid) return;
+      if (cmdSelected !== null && typeof deskSelectedConv !== 'undefined' && deskSelectedConv) {
+        cmdNoteUse(cmdSelected, {conv: deskSelectedConv});
+      }
+      cmdSelected = pid;
+      cmdStoreSet(CMD_PROJECT_KEY, pid);
+      cmdNoteUse(pid, {at: Date.now()});
+      cmdRender();
+      const convs = readConvIndex();
+      let room = cmdUsed[pid].conv;
+      if (!room || !convs.some(c => c.id === room)) {
+        const view = cmdProjectView(pid, cmdData(), cmdToggles);
+        room = (view.last && view.last.conversation) || (view.rooms[0] && view.rooms[0].conv.id) || '';
+      }
+      if (room && convs.some(c => c.id === room) && typeof deskSelectConv === 'function') deskSelectConv(room);
+    }
+
+    // The bench: a live entry opens its room; one that is not up is started or brought back, which
+    // is a process starting — so it takes a second press.
+    function cmdBench(btn, pid, name) {
+      const entries = (typeof benchProjects !== 'undefined' && benchProjects && benchProjects[pid]) || [];
+      const e = entries.find(x => x.name === name);
+      const pane = e && e.aid ? agents.find(p => p.aid === e.aid) : null;
+      if (pane && readConvIndex().some(c => c.id === 'c_bench_' + pid)) {
+        cmdOpenRoom('c_bench_' + pid, false, e.aid);
+        return;
+      }
+      armButton(btn, '', () => benchOpen(pid, name), `cmd-bench:${pid}/${name}`);
+    }
+
+    // The General's room, with `@<Project> ` in an empty draft when a Project is selected.
+    function cmdOpenGeneral(split) {
+      const tree = cmdGeneral(cmdSessions);
+      if (!tree || !tree.session.conversation) return;
+      const id = tree.session.conversation;
+      const p = cmdSelected && projects.find(x => x.id === cmdSelected);
+      const key = deskTabKey('conversation', id);
+      if (p && !(deskDrafts.get(key) || '').trim()) deskDrafts.set(key, '@' + p.label + ' ');
+      cmdOpenRoom(id, split);
+      // A composer already holding this tab keeps its own textarea, which the map does not reach.
+      for (const root of document.querySelectorAll('.desk-composer[data-key]')) {
+        if (root.dataset.key !== key) continue;
+        const input = deskRole(root, 'input');
+        if (input && !input.value.trim() && deskDrafts.get(key)) input.value = deskDrafts.get(key);
+      }
+    }
+
+    function cmdClick(e, split) {
+      const t = e.target;
+      if (t.closest('.bench-pick')) return;
+      if (t.closest('[data-bench-add]')) {
+        if (!split && cmdSelected) benchAddOpen(cmdSelected);
+        return;
+      }
+      if (t.closest('[data-bench-sheet]')) {
+        if (!split && cmdSelected) benchSheetOpen(cmdSelected);
+        return;
+      }
+      const fold = t.closest('[data-fold]');
+      if (fold) {
+        if (split) return;
+        const id = fold.dataset.fold;
+        cmdFolds.set(id, !(cmdFolds.has(id) ? cmdFolds.get(id) : cmdToggles.unfold));
+        cmdRender();
+        return;
+      }
+      const row = t.closest('.cmd-rail-row');
+      if (row) {
+        const pid = row.dataset.pid;
+        cmdSelect(pid);
+        const act = t.closest('[data-act]');
+        if (!act) return;
+        if (act.dataset.act === 'file') cmdOpenFile(pid, split);
+        else if (act.dataset.act === 'bench') {
+          if (!split) cmdBench(document.querySelector('#cmdRailRows .sel [data-act="bench"]') || act,
+                               pid, 'architect');
+        } else if (act.dataset.act === 'cmd') {
+          const last = cmdProjectView(pid, cmdData(), cmdToggles).last;
+          if (last) cmdOpenRoom(last.conversation, split);
+          else if (!split) showToast('No Commander is running in this Project.');
+        }
+        return;
+      }
+      const badge = t.closest('.cmd-badge');
+      if (badge && badge.dataset.pane) {
+        const pane = agents.find(p => p.aid === badge.dataset.pane);
+        if (!pane) return;
+        const label = typeof paneLabel === 'function' ? paneLabel(pane) : pane.aid;
+        if (split) deskOpenSplit('pane', pane.aid, label);
+        else deskOpen('pane', pane.aid, label);
+        return;
+      }
+      if (badge && badge.dataset.bench !== undefined && !badge.dataset.aid) {
+        if (!split) cmdBench(badge, cmdSelected, badge.dataset.bench);
+        return;
+      }
+      const at = t.closest('[data-room]');
+      if (!at || !at.dataset.room) return;
+      const general = cmdGeneral(cmdSessions);
+      if (cmdTab === 'general' && general && at.dataset.room === general.session.conversation && !badge) {
+        cmdOpenGeneral(split);
+        return;
+      }
+      cmdOpenRoom(at.dataset.room, split, badge ? badge.dataset.aid : '');
+    }
+
+    // --- the context menus ---
+
+    function cmdCheck(name, label) {
+      return {label: (cmdToggles[name] ? '✓ ' : '   ') + label, run: () => cmdToggle(name)};
+    }
+
+    function cmdRailMenu(e) {
+      const row = e.target.closest('.cmd-rail-row');
+      const pid = row ? row.dataset.pid : '';
+      const items = [];
+      if (row && pid) {
+        const view = cmdProjectView(pid, cmdData(), cmdToggles);
+        items.push({label: row.querySelector('.cmd-rail-name').textContent});
+        items.push({label: 'Open in a column of its own', disabled: !view.last,
+          hint: view.last ? cmdRoomName(view.last.conversation, readConvIndex()) : 'no Commander',
+          run: () => cmdOpenRoom(view.last.conversation, true)});
+        items.push({label: 'Open Project file', run: () => cmdOpenFile(pid, false)});
+        items.push('sep');
+      }
+      items.push(cmdCheck('onlyLive', 'Only Projects with something live'));
+      items.push(cmdCheck('unplaced', 'Show Unplaced'));
+      items.push(cmdCheck('icons', 'Show icon row'));
+      deskMenuOpen(e.clientX, e.clientY, items);
+    }
+
+    function cmdAgentsMenu(e) {
+      const at = e.target.closest('.cmd-room, .cmd-card-head');
+      const room = at && at.dataset.room;
+      let items = room && typeof deskConvItems === 'function' ? deskConvItems(room) : [];
+      const again = at && at.dataset.again;
+      if (again && !cmdSessions.concat(typeof arbSessions !== 'undefined' ? arbSessions : [])
+        .some(s => s.conversation === room && s.state !== 'ended')) {
+        items = [{label: 'Start its last Commander again', arm: true,
+          hint: 'same scope, recipe, settings and seats; nothing it was doing carries over',
+          run: () => arbSend({type: 'cmd_start', again: again})}].concat(items.length ? ['sep'] : [], items);
+      }
+      if (items.length) items = items.concat(['sep']);
+      items = items.concat([
+        cmdCheck('deadRooms', 'Show dead rooms'),
+        cmdCheck('autoRooms', 'Show unnamed (auto) rooms'),
+        cmdCheck('ended', 'Show ended Commanders'),
+        cmdCheck('bench', 'Show the bench'),
+        cmdCheck('available', 'Show available agents'),
+        cmdCheck('members', 'Show members on cards'),
+        cmdCheck('recipe', 'Show recipe'),
+        cmdCheck('unfold', 'Unfold Commander trees'),
+        cmdCheck('compact', 'Compact'),
+      ]);
+      deskMenuOpen(e.clientX, e.clientY, items);
+    }
+
+    // The boundary between the rail and the Agents panel. Stored as a share of the sidebar, so a
+    // width chosen on a wide screen means the same split on a narrow one.
+    function cmdSetRailW(box, pct) {
+      const v = Number(pct);
+      box.querySelector('#cmdRailGrip').setAttribute('aria-valuenow',
+        String(Number.isFinite(v) ? Math.round(Math.max(15, Math.min(80, v)) * 10) / 10 : 40));
+      if (!Number.isFinite(v)) {
+        box.style.removeProperty('--cmd-rail-w');
+        cmdStoreSet(CMD_RAIL_W_KEY, '');
+        return;
+      }
+      const w = Math.max(15, Math.min(80, v));
+      box.style.setProperty('--cmd-rail-w', w + '%');
+      cmdStoreSet(CMD_RAIL_W_KEY, String(Math.round(w * 10) / 10));
+    }
+
+    function cmdBindRailGrip(box) {
+      const grip = box.querySelector('#cmdRailGrip');
+      const rail = box.querySelector('#cmdRail');
+      const held = Number(cmdStoreGet(CMD_RAIL_W_KEY));
+      if (held) cmdSetRailW(box, held);
+      const pctOf = px => 100 * px / box.getBoundingClientRect().width;
+      grip.addEventListener('pointerdown', e => {
+        if (e.button !== 0 || grip.classList.contains('dragging')) return;
+        e.preventDefault();
+        const x0 = e.clientX, w0 = rail.getBoundingClientRect().width;
+        const move = ev => { if (ev.pointerId === e.pointerId) cmdSetRailW(box, pctOf(w0 + ev.clientX - x0)); };
+        const up = () => {
+          document.removeEventListener('pointermove', move);
+          document.removeEventListener('pointerup', up);
+          document.removeEventListener('pointercancel', up);
+          window.removeEventListener('blur', up);
+          document.body.classList.remove('desk-resizing');
+          grip.classList.remove('dragging');
+        };
+        document.addEventListener('pointermove', move);
+        document.addEventListener('pointerup', up);
+        document.addEventListener('pointercancel', up);
+        window.addEventListener('blur', up);
+        document.body.classList.add('desk-resizing');
+        grip.classList.add('dragging');
+      });
+      grip.addEventListener('dblclick', e => { e.preventDefault(); cmdSetRailW(box, NaN); });
+      grip.addEventListener('keydown', e => {
+        if (e.key === 'Enter') { e.preventDefault(); cmdSetRailW(box, NaN); return; }
+        const step = e.key === 'ArrowLeft' ? -2 : e.key === 'ArrowRight' ? 2 : 0;
+        if (!step) return;
+        e.preventDefault();
+        cmdSetRailW(box, pctOf(rail.getBoundingClientRect().width) + step);
+      });
+    }
+
+    // --- boot ---
+
+    function cmdBoot() {
+      // The Project file tab is on both pages, and so is its links' menu.
+      document.getElementById('deskCols')?.addEventListener('contextmenu', e => {
+        if (cmdDocMenu(e)) e.preventDefault();
+      });
+      if (!CMD_PAGE) return;
+      const desk = document.getElementById('desk');
+      const side = desk && desk.querySelector('.mock-sidebar');
+      if (!side) return;
+      desk.classList.add('cmd-page');
+      for (const id of ['deskConvs', 'deskSideDrag', 'deskRoster']) {
+        const el = document.getElementById(id);
+        if (el) el.hidden = true;
+      }
+      const box = document.createElement('div');
+      box.className = 'cmd-side';
+      box.innerHTML = '<div class="cmd-rail" id="cmdRail">'
+        + '<div class="mock-sidebar-title"><span>projects</span></div>'
+        + '<div class="cmd-rows" id="cmdRailRows"></div></div>'
+        + '<div class="cmd-rail-grip" id="cmdRailGrip" role="separator" aria-orientation="vertical"'
+        + ' aria-label="Resize the Projects rail" aria-controls="cmdRail" aria-valuemin="15"'
+        + ' aria-valuemax="80" aria-valuenow="40" tabindex="0"'
+        + ' title="Drag or use arrow keys to resize · Enter or double click to reset"></div>'
+        + '<div class="cmd-agents" id="cmdAgents">'
+        + '<div class="cmd-tabs" role="tablist">'
+        + '<button role="tab" data-cmd-tab="agents" aria-selected="true">Agents</button>'
+        + '<button role="tab" data-cmd-tab="general" aria-selected="false">★ General</button></div>'
+        + '<div class="cmd-rows" id="cmdAgentRows"></div></div>';
+      const launch = document.getElementById('deskLaunchRow') || document.getElementById('deskLauncherOpen');
+      side.insertBefore(box, launch ? launch.nextSibling : side.firstChild);
+      cmdBindRailGrip(box);
+
+      // Single click opens in the focused column, double click in a column of its own — the
+      // desktop sidebar's two gestures. A double click is two clicks first, so the split follows
+      // an open, which is what the sidebar does too.
+      for (const id of ['cmdRailRows', 'cmdAgentRows']) {
+        const el = document.getElementById(id);
+        el.addEventListener('click', e => cmdClick(e, false));
+        el.addEventListener('dblclick', e => cmdClick(e, true));
+        el.addEventListener('keydown', e => {
+          if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[role="button"]')) {
+            e.preventDefault();
+            cmdClick(e, false);
+          }
+        });
+      }
+      const rail = document.getElementById('cmdRail');
+      rail.addEventListener('mouseenter', () => {
+        cmdRailHeld = [...rail.querySelectorAll('.cmd-rail-row')].map(r => r.dataset.pid);
+      });
+      rail.addEventListener('mouseleave', () => { cmdRailHeld = null; cmdRender(); });
+      rail.addEventListener('contextmenu', e => {
+        e.preventDefault();
+        cmdRailMenu(e);
+      });
+      document.getElementById('cmdAgents').addEventListener('contextmenu', e => {
+        e.preventDefault();
+        cmdAgentsMenu(e);
+      });
+      document.getElementById('cmdAgents').addEventListener('toggle', e => {
+        if (e.target.classList && e.target.classList.contains('cmd-ended')) cmdEndedOpen = e.target.open;
+        if (e.target.classList && e.target.classList.contains('cmd-available')) cmdAvailableOpen = e.target.open;
+      }, true);
+      for (const b of document.querySelectorAll('#cmdAgents [data-cmd-tab]')) {
+        b.addEventListener('click', () => { cmdTab = b.dataset.cmdTab; cmdRender(); });
+      }
+    }
+
+  </script>
+  <script>
+// --- The Project file dialog (phone) ---------------------------------------------------------
+//
+// PROJECT.md over any conversation of a Project, a press away without leaving the thread. Opened by
+// the document button in the thread's hanging controls: the pane's row (`#paneProjectFile`) and
+// the conversation window's left row (`#convProjectFile`), each shown only when what is on screen
+// belongs to a Project.
+//
+// The drawing is the desktop's own: command_shell.js renders the file (`cmdProjectHtml`) with its
+// four views, folds, Focus and the linked documents, and fetches it over this page's socket
+// (`project_file`, `project_doc`). This file is only the dialog around it and the phone's answers
+// to the three places a column would have been used: repaint (`pfdRender`), show a linked document
+// in place (`pfdShow`), and open a room (`pfdOpenRoom`). Focus is on by default here, and the Tree
+// is the default view, because a phone screen has room for the phase under way and little else.
+
+    const PFD_CSS = `
+      dialog#pfdDlg { width: min(900px, calc(100vw - 32px)); height: calc(100vh - 48px);
+        max-width: none; max-height: none; padding: 0; border: 1px solid var(--border);
+        border-radius: 12px; background: var(--bg); color: var(--text); overflow: hidden;
+        box-shadow: 0 8px 30px rgba(0,0,0,.45);
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+        /* The desktop's tokens, which project_file.css is written in, as this page's. */
+        --term-bg: var(--bg); --term-text: var(--text); --term-muted: var(--muted);
+        --term-dim: var(--muted); --term-border: var(--border); --term-str: var(--orange);
+        --term-active-bg: color-mix(in srgb, var(--text) 8%, var(--surface));
+        --term-tab-active-bg: color-mix(in srgb, var(--blue) 22%, var(--surface));
+        --term-tab-active-text: var(--text); --accent: var(--blue); --radius-md: 4px;
+        --desk-font: 14px; }
+      @media (max-width: 600px) {
+        dialog#pfdDlg { width: 100vw; height: 100dvh; border: 0; border-radius: 0; }
+      }
+      dialog#pfdDlg[open] { display: flex; flex-direction: column; }
+      dialog#pfdDlg::backdrop { background: rgb(0 0 0 / 0.45); }
+      .pfd-head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 44px;
+        padding: 0 4px 0 14px; border-bottom: 1px solid var(--border); font-size: 0.85rem; }
+      .pfd-title { flex: 1; min-width: 0; font-weight: 600; overflow: hidden;
+        text-overflow: ellipsis; white-space: nowrap; }
+      .pfd-title span { color: var(--muted); font-weight: 400; }
+      .pfd-close { background: none; border: none; color: var(--muted); cursor: pointer;
+        min-width: 44px; min-height: 44px; border-radius: 4px; font-size: 22px; padding: 0; }
+      .pfd-close:hover { color: var(--text); }
+      .pfd-close:focus-visible { outline: 2px solid var(--blue); outline-offset: -3px; }
+      .pfd-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+      .pfd-body .cmd-pf-body { padding: 0.6em 0.9em 2em; }
+      .pfd-body .cmd-pf-btn { min-height: 32px; }
+      .pfd-body .desk-empty { margin: 0; color: var(--muted); }
+    `;
+
+    // The Project the dialog is for, and what it is showing: that Project's id for PROJECT.md, or
+    // `cmdDocKey` for a document the file links to.
+    let pfdPid = '', pfdKey = '';
+    // Focus scrolls to the phase under way once, when the file first arrives after an open.
+    let pfdScrollPending = false;
+    // What was last written, so a repaint that changes nothing keeps the folds the reader turned
+    // and their text selection.
+    let pfdHtml = '';
+
+    function pfdDialog() {
+      let dlg = document.getElementById('pfdDlg');
+      if (dlg) return dlg;
+      const style = document.createElement('style');
+      style.textContent = PFD_CSS;
+      document.head.appendChild(style);
+      dlg = document.createElement('dialog');
+      dlg.id = 'pfdDlg';
+      dlg.setAttribute('aria-labelledby', 'pfdTitle');
+      dlg.innerHTML = '<div class="pfd-head">' + docSign(16)
+        + '<span class="pfd-title" id="pfdTitle"></span>'
+        + '<button type="button" class="pfd-close" aria-label="Close PROJECT.md">×</button></div>'
+        + '<div class="pfd-body"></div>';
+      dlg.querySelector('.pfd-close').addEventListener('click', () => dlg.close());
+      dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
+      document.body.appendChild(dlg);
+      return dlg;
+    }
+
+    function pfdLabel(pid) {
+      const p = (typeof projects !== 'undefined' ? projects : []).find(x => x.id === pid);
+      return (p && p.label) || pid;
+    }
+
+    // The open pane's Project, as the relay placed it.
+    function pfdPanePid() {
+      const a = typeof activeAgent === 'function' ? activeAgent() : null;
+      return (a && a.project_id) || '';
+    }
+
+    // The conversation window's: the first Project its members, a Commander over it or its bench
+    // name. ponytail: a room holding two Projects' agents opens the first; a picker in the head if
+    // that is ever wrong.
+    function pfdConvPid() {
+      if (typeof convViewId === 'undefined' || !convViewId || typeof loadConvIndex !== 'function') return '';
+      const conv = loadConvIndex().find(c => c.id === convViewId);
+      if (!conv) return '';
+      const pids = cmdRoomProjects(conv, typeof agents !== 'undefined' ? agents : [],
+        typeof projects !== 'undefined' ? projects : [], typeof cmdSessions !== 'undefined' ? cmdSessions : []);
+      return pids.values().next().value || '';
+    }
+
+    // Called by hangSync with the rest of the hanging controls.
+    function pfdSync() {
+      document.getElementById('paneProjectFile')?.classList.toggle('on', !!pfdPanePid());
+      document.getElementById('convProjectFile')?.classList.toggle('on', !!pfdConvPid());
+    }
+
+    function pfdOpenFrom(where) {
+      const pid = where === 'conv' ? pfdConvPid() : pfdPanePid();
+      if (pid) pfdOpen(pid);
+    }
+
+    function pfdOpen(pid) {
+      const dlg = pfdDialog();
+      pfdPid = pid;
+      document.getElementById('pfdTitle').innerHTML = 'PROJECT.md <span>· '
+        + escapeHtml(pfdLabel(pid)) + '</span>';
+      cmdNav = {list: [pid], at: 0};
+      if (!dlg.open) dlg.showModal();
+      pfdShow(pid);
+      cmdAskProjectFile(pid, true);
+      dlg.querySelector('.pfd-close').focus();
+    }
+
+    // PROJECT.md or one of its documents, from the top; the file itself scrolls to its focus.
+    function pfdShow(key) {
+      pfdKey = key;
+      pfdScrollPending = key === pfdPid;
+      pfdHtml = '';
+      const body = document.querySelector('#pfdDlg .pfd-body');
+      if (body) body.scrollTop = 0;
+      cmdAskProjectFile(key, false);
+      pfdRender();
+    }
+
+    function pfdRender() {
+      const dlg = document.getElementById('pfdDlg');
+      if (!dlg || !dlg.open || !pfdKey) return;
+      cmdAskProjectFile(pfdKey, false);
+      const body = dlg.querySelector('.pfd-body');
+      const html = cmdProjectHtml(pfdKey);
+      if (html !== pfdHtml) { pfdHtml = html; body.innerHTML = html; }
+      const held = cmdFiles.get(pfdKey);
+      if (pfdScrollPending && held && held.text) {
+        pfdScrollPending = false;
+        if (cmdPfFocus()) cmdPfScrollToFocus(body);
+      }
+    }
+
+    // A Commander's room, from "mentioned by": the dialog gives way to the conversation.
+    function pfdOpenRoom(id) {
+      document.getElementById('pfdDlg')?.close();
+      if (id && typeof openConversation === 'function') openConversation(id);
+    }
+
+  </script>
   <!-- After history.js and shortcuts.js: it wires its listeners at load and calls scrollPaneToBottom
        and renderConvStandalone, which those two own. -->
   <script>
@@ -57540,6 +59501,8 @@ function studioCardHtml() {
       hangSyncPara(document.getElementById('panePara'), !!thread && !thread.hidden);
       hangSyncWho('conv');
       hangSyncWho('pane');
+      // PROJECT.md, wherever what is on screen belongs to a Project. project_file_dialog.js decides.
+      if (typeof pfdSync === 'function') pfdSync();
     }
 
     // A conversation the relay could have written something about: one with members, which means

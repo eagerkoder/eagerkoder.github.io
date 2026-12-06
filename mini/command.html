@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#1a1d22">
   <!-- Stamped by scripts/build.py, exactly as index.html's are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-05 18:54 f205dba5">
+  <meta name="app-built" content="2026-12-05 19:13 1742c0c6">
   <script>
     // A storage namespace for this page, from `?ns=<name>`: another machine's room opened here
     // through this relay (`remote_rooms.js`) is this same app at this same origin, talking to that
@@ -9236,6 +9236,49 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
 .cmd-page.cmd-compact .cmd-card { padding-block: 0.25em; }
 .cmd-page.cmd-compact .cmd-room { padding-block: 0.15em; }
 
+/* An unstarted bench entry's harness and alias, under the card's badges: its name, then the two
+   selects side-by-side beneath it so no option text is clipped. */
+.cmd-page .cmd-bench-pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: 0 0 0.35em 0.6em;
+}
+
+.cmd-page .cmd-bench-pick .cmd-badge-role {
+  flex: 0 0 100%;
+  margin-bottom: 1px;
+}
+
+.cmd-page .cmd-bench-pick .bench-pick {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: none;
+  min-height: 24px;
+  padding: 1px 4px;
+}
+
+.cmd-page .cmd-bench-add {
+  margin: 0 0 0.4em 0.6em;
+  padding: 2px 8px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+.cmd-page .cmd-bench-add:hover { color: var(--text); border-color: var(--accent); }
+
+  </style>
+  <style>
+/* The Project file view: PROJECT.md and the documents it links to, in its four views with focus
+   and folds. Shared by desktop.html (a column, under command_page.css) and the phone's dialog
+   (project_file_dialog.js), which maps the desktop's --term-* tokens onto its own. */
+
 /* The Project file column: a head with the two views and a refresh, held at the top while the
    file scrolls under it. */
 .cmd-pf { color: var(--term-text); font-size: var(--cmd-pf-font, var(--desk-font, 13px)); }
@@ -9574,43 +9617,6 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
 .cmd-task[data-focus="1"],
 .cmd-table tr[data-focus="1"] { box-shadow: inset 3px 0 0 var(--accent); }
 .cmd-task[data-focus="1"] { padding-left: 0.5em; }
-
-/* An unstarted bench entry's harness and alias, under the card's badges: its name, then the two
-   selects side-by-side beneath it so no option text is clipped. */
-.cmd-page .cmd-bench-pick {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  margin: 0 0 0.35em 0.6em;
-}
-
-.cmd-page .cmd-bench-pick .cmd-badge-role {
-  flex: 0 0 100%;
-  margin-bottom: 1px;
-}
-
-.cmd-page .cmd-bench-pick .bench-pick {
-  flex: 1 1 0;
-  min-width: 0;
-  max-width: none;
-  min-height: 24px;
-  padding: 1px 4px;
-}
-
-.cmd-page .cmd-bench-add {
-  margin: 0 0 0.4em 0.6em;
-  padding: 2px 8px;
-  border: 1px dashed var(--border);
-  border-radius: 6px;
-  background: none;
-  color: var(--muted);
-  font: inherit;
-  font-size: 0.75rem;
-  cursor: pointer;
-}
-
-.cmd-page .cmd-bench-add:hover { color: var(--text); border-color: var(--accent); }
 
   </style>
 
@@ -49796,33 +49802,50 @@ function pvMount(root, io = PV_HTTP) {
       cmdFileAsking.delete(key);
       cmdFiles.set(key, {text: msg.text, mtime: msg.mtime, missing: !!msg.missing,
         error: msg.error || '', at: Date.now()});
-      if (typeof deskRenderColumns === 'function') deskRenderColumns();
+      cmdPfRepaint();
     }
+
+    // The phone draws the Project file in a dialog (project_file_dialog.js) and not a column.
+    function cmdPfPhone() { return typeof pfdRender === 'function'; }
+
+    function cmdPfRepaint() {
+      if (typeof deskRenderColumns === 'function') deskRenderColumns();
+      if (cmdPfPhone()) pfdRender();
+    }
+
+    // The phone keeps its own view and focus, so a browser that opens both pages does not carry a
+    // column's choice onto a phone screen. There focus is on until turned off, and the Tree is the
+    // view that fits.
+    const cmdPfViewKey = () => cmdPfPhone() ? 'herdr_pfd_view' : CMD_PF_VIEW_KEY;
+    const cmdPfFocusKey = () => cmdPfPhone() ? 'herdr_pfd_focus' : CMD_PF_FOCUS_KEY;
 
     // `phases` is what the Text view was called before there were four.
     const CMD_PF_VIEWS = ['tree', 'table', 'roadmap', 'text'];
     function cmdPfView() {
-      const v = cmdStoreGet(CMD_PF_VIEW_KEY);
-      return CMD_PF_VIEWS.includes(v) ? v : 'text';
+      const v = cmdStoreGet(cmdPfViewKey());
+      return CMD_PF_VIEWS.includes(v) ? v : cmdPfPhone() ? 'tree' : 'text';
     }
 
     function cmdPfSetView(view, button) {
-      const body = button && button.closest('.desk-pane-body');
-      cmdStoreSet(CMD_PF_VIEW_KEY, CMD_PF_VIEWS.includes(view) ? view : 'text');
-      if (typeof deskRenderColumns === 'function') deskRenderColumns();
+      const body = button && button.closest('.desk-pane-body, .pfd-body');
+      cmdStoreSet(cmdPfViewKey(), CMD_PF_VIEWS.includes(view) ? view : 'text');
+      cmdPfRepaint();
       if (body) body.querySelector('.cmd-pf-views [aria-pressed="true"]')?.focus({preventScroll: true});
       if (cmdPfFocus()) cmdPfScrollToFocus(body);
     }
 
-    function cmdPfFocus() { return cmdStoreGet(CMD_PF_FOCUS_KEY) === '1'; }
+    function cmdPfFocus() {
+      const v = cmdStoreGet(cmdPfFocusKey());
+      return v === null ? cmdPfPhone() : v === '1';
+    }
 
     // Focus greys every phase but the one under way, and scrolls to it once — on the press, never
     // on a later repaint, which would take the column away from whoever is reading elsewhere in it.
     function cmdPfToggleFocus(button) {
-      const body = button && button.closest('.desk-pane-body');
+      const body = button && button.closest('.desk-pane-body, .pfd-body');
       const on = !cmdPfFocus();
-      cmdStoreSet(CMD_PF_FOCUS_KEY, on ? '1' : '0');
-      if (typeof deskRenderColumns === 'function') deskRenderColumns();
+      cmdStoreSet(cmdPfFocusKey(), on ? '1' : '0');
+      cmdPfRepaint();
       if (body) body.querySelector('.cmd-pf-focus')?.focus({preventScroll: true});
       if (on) cmdPfScrollToFocus(body);
     }
@@ -49838,7 +49861,7 @@ function pvMount(root, io = PV_HTTP) {
 
     function cmdPfRefresh(pid) {
       cmdAskProjectFile(pid, true);
-      if (typeof deskRenderColumns === 'function') deskRenderColumns();
+      cmdPfRepaint();
     }
 
     // Inline vector icons for the Project file toolbar, sharing house style with header icons.
@@ -49862,12 +49885,12 @@ function pvMount(root, io = PV_HTTP) {
     }
 
     function cmdPfCycleFold(button) {
-      const body = button && button.closest('.desk-pane-body');
+      const body = button && button.closest('.desk-pane-body, .pfd-body');
       const next = CMD_PF_FOLDS[(CMD_PF_FOLDS.indexOf(cmdPfFold()) + 1) % CMD_PF_FOLDS.length];
       cmdStoreSet(CMD_PF_FOLD_KEY, next);
       // The Project file's folds are the JSON keys; a Commander card's is its session id.
       for (const k of [...cmdFolds.keys()]) if (k[0] === '[') cmdFolds.delete(k);
-      if (typeof deskRenderColumns === 'function') deskRenderColumns();
+      cmdPfRepaint();
       if (body) body.querySelector('.cmd-pf-fold')?.focus({preventScroll: true});
     }
 
@@ -49886,8 +49909,8 @@ function pvMount(root, io = PV_HTTP) {
       const row = cmdPfFontRow();
       if (!row) return;
       deskSetTextSize(row, deskTextSize(row) + step, true);
-      const body = button && button.closest('.desk-pane-body');
-      if (typeof deskRenderColumns === 'function') deskRenderColumns();
+      const body = button && button.closest('.desk-pane-body, .pfd-body');
+      cmdPfRepaint();
       if (body) body.querySelector(`.cmd-pf-font[data-step="${step}"]`)?.focus({preventScroll: true});
     }
 
@@ -49907,7 +49930,8 @@ function pvMount(root, io = PV_HTTP) {
       if (at < 0 || at >= cmdNav.list.length) return;
       cmdNav.at = at;
       const key = cmdNav.list[at];
-      deskOpen('project', key, cmdTabLabel(key, typeof projects !== 'undefined' ? projects : []));
+      if (cmdPfPhone()) pfdShow(key);
+      else deskOpen('project', key, cmdTabLabel(key, typeof projects !== 'undefined' ? projects : []));
       cmdAskProjectFile(key, false);
     }
 
@@ -49974,7 +49998,7 @@ function pvMount(root, io = PV_HTTP) {
     // Here, as a link does; Cmd/Ctrl for a tab behind this one, Shift for a column of its own.
     function cmdDocLinkClick(e, el) {
       const pid = el.dataset.pid, path = el.dataset.path;
-      if (e && (e.metaKey || e.ctrlKey)) cmdOpenDocTab(pid, path);
+      if (e && (e.metaKey || e.ctrlKey) && !cmdPfPhone()) cmdOpenDocTab(pid, path);
       else cmdOpenDoc(pid, path, !!(e && e.shiftKey), el);
     }
 
@@ -50408,6 +50432,7 @@ function pvMount(root, io = PV_HTTP) {
     }
 
     function cmdRender() {
+      if (cmdPfPhone()) { pfdSync(); pfdRender(); }
       if (!CMD_PAGE) return;
       const rail = document.getElementById('cmdRailRows');
       const panel = document.getElementById('cmdAgentRows');
@@ -50424,6 +50449,7 @@ function pvMount(root, io = PV_HTTP) {
     // --- opening things ---
 
     function cmdOpenRoom(id, split, aid) {
+      if (cmdPfPhone()) { pfdOpenRoom(id); return; }
       const conv = id && readConvIndex().find(c => c.id === id);
       if (!conv) { showToast('That room is not in the conversation index yet.'); return; }
       if (aid) deskTargets.set(id, aid);
@@ -50442,11 +50468,13 @@ function pvMount(root, io = PV_HTTP) {
     // `from` is the link pressed, when it was one inside a Project file: that step is what Back
     // walks back over.
     function cmdOpenDoc(pid, path, split, from) {
+      if (cmdPfPhone()) split = false;
       const key = cmdDocKey(pid, path);
       const label = cmdTabLabel(key, typeof projects !== 'undefined' ? projects : []);
       const src = from && from.closest && from.closest('.cmd-pf[data-key]');
       if (!split && src) cmdNavStep(src.dataset.key, key);
-      if (split) deskOpenSplit('project', key, label);
+      if (cmdPfPhone()) pfdShow(key);
+      else if (split) deskOpenSplit('project', key, label);
       else deskOpen('project', key, label);
       cmdAskProjectFile(key, true);
     }
