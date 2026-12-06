@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#1a1d22">
   <!-- Stamped by scripts/build.py, exactly as index.html's are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-05 19:13 1742c0c6">
+  <meta name="app-built" content="2026-12-05 22:08 a2b3b02d">
   <script>
     // A storage namespace for this page, from `?ns=<name>`: another machine's room opened here
     // through this relay (`remote_rooms.js`) is this same app at this same origin, talking to that
@@ -9617,6 +9617,57 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
 .cmd-task[data-focus="1"],
 .cmd-table tr[data-focus="1"] { box-shadow: inset 3px 0 0 var(--accent); }
 .cmd-task[data-focus="1"] { padding-left: 0.5em; }
+
+/* In flight: what is moving now across the phases, above whichever view is showing. Never greyed
+   by Focus, which is about the plan's phase; this is about the work. One line per slice, so a
+   phone shows the id, the phase and the age whatever the slice's name. */
+.cmd-inflight {
+  margin: 0 0 0.8em;
+  border: 1px solid var(--term-border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-md);
+  background: var(--term-bg);
+}
+.cmd-inflight > summary {
+  display: flex;
+  align-items: center;
+  gap: 0.5em;
+  padding: 0.4em 0.7em;
+  font-weight: 700;
+  cursor: pointer;
+}
+.cmd-inflight > summary::-webkit-details-marker { display: none; }
+.cmd-inflight > summary { list-style: none; }
+.cmd-inflight[open] > summary { border-bottom: 1px solid var(--term-border); }
+.cmd-inflight[open] .cmd-tree-caret { transform: rotate(90deg); }
+.cmd-inflight-n { color: var(--term-dim); font-weight: 400; }
+.cmd-inflight-rows { margin: 0; padding: 0.25em 0; list-style: none; }
+.cmd-inflight-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6em;
+  width: 100%;
+  min-height: 2em;
+  padding: 0.15em 0.7em;
+  border: 0;
+  background: none;
+  color: var(--term-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.cmd-inflight-row:hover { background: var(--term-active-bg); }
+.cmd-inflight-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.cmd-inflight-row[data-status="done"] .cmd-inflight-text { color: var(--term-muted); }
+.cmd-inflight-text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.cmd-inflight-phase,
+.cmd-inflight-age { flex: none; color: var(--term-dim); font-size: 0.9em; }
+.cmd-inflight-phase { flex-shrink: 1; min-width: 0; max-width: 35%; overflow: hidden;
+  white-space: nowrap; text-overflow: ellipsis; }
+
+/* Where an In flight row lands in the Tree, for a moment. */
+.cmd-task.cmd-flash { background: color-mix(in srgb, var(--accent) 22%, transparent); border-radius: 3px; outline: none; }
+.cmd-task { transition: background 0.4s; }
 
   </style>
 
@@ -49679,6 +49730,24 @@ function pvMount(root, io = PV_HTTP) {
       return out;
     }
 
+    // In flight: what is moving now, wherever in the file it lives, beside Focus, which is the
+    // plan's phase. Every slice the file marks doing, and every one it marks done whose newest
+    // recorded verb is `done` within a day. The file's checkbox is the status; `recent` (the map's
+    // history, from the relay) only dates and orders: newest first, then undated in file order.
+    const CMD_INFLIGHT_DAY = 24 * 60 * 60 * 1000;
+    function cmdInFlight(doc, recent, now) {
+      const rows = [];
+      const all = doc.phases.flatMap(p => p.tasks.map(t => [t, p.id || p.name]))
+        .concat(doc.backlog.map(t => [t, 'Backlog']));
+      all.forEach(([t, label], i) => {
+        const ev = recent && Object.prototype.hasOwnProperty.call(recent, t.id) ? recent[t.id] : null;
+        const at = Array.isArray(ev) && Number.isFinite(ev[1]) && ev[1] <= now ? ev[1] : null;
+        const fresh = at !== null && ev[0] === 'done' && now - at < CMD_INFLIGHT_DAY;
+        if (t.status === 'doing' || (t.status === 'done' && fresh)) rows.push({task: t, label, at, i});
+      });
+      return rows.sort((a, b) => (a.at === null) - (b.at === null) || (b.at || 0) - (a.at || 0) || a.i - b.i);
+    }
+
     // A `project` tab's key: a Project id for its PROJECT.md, or `["<id>", "<path>"]` for a document
     // its map links to. The JSON form cannot be a Project id, so the two never collide.
     function cmdDocKey(pid, path) { return JSON.stringify([pid, path]); }
@@ -49800,8 +49869,10 @@ function pvMount(root, io = PV_HTTP) {
     function cmdProjectFileReceive(msg) {
       const key = msg.type === 'project_doc' ? cmdDocKey(msg.project_id, msg.path) : msg.project_id;
       cmdFileAsking.delete(key);
+      // `recent` dates the slices for In flight; a relay from before it sends none.
       cmdFiles.set(key, {text: msg.text, mtime: msg.mtime, missing: !!msg.missing,
-        error: msg.error || '', at: Date.now()});
+        error: msg.error || '', recent: msg.recent && typeof msg.recent === 'object' ? msg.recent : {},
+        at: Date.now()});
       cmdPfRepaint();
     }
 
@@ -49889,7 +49960,8 @@ function pvMount(root, io = PV_HTTP) {
       const next = CMD_PF_FOLDS[(CMD_PF_FOLDS.indexOf(cmdPfFold()) + 1) % CMD_PF_FOLDS.length];
       cmdStoreSet(CMD_PF_FOLD_KEY, next);
       // The Project file's folds are the JSON keys; a Commander card's is its session id.
-      for (const k of [...cmdFolds.keys()]) if (k[0] === '[') cmdFolds.delete(k);
+      // In flight is not a phase fold and keeps its own turn.
+      for (const k of [...cmdFolds.keys()]) if (k[0] === '[' && !k.startsWith('["inflight"')) cmdFolds.delete(k);
       cmdPfRepaint();
       if (body) body.querySelector('.cmd-pf-fold')?.focus({preventScroll: true});
     }
@@ -50022,7 +50094,7 @@ function pvMount(root, io = PV_HTTP) {
     function cmdTaskHtml(t, mentions, pid, attrs) {
       const by = (mentions && t.id && mentions[t.id]) || [];
       const convs = typeof readConvIndex === 'function' ? readConvIndex() : [];
-      return `<li class="cmd-task" data-status="${t.status}"${attrs || ''}>`
+      return `<li class="cmd-task" data-status="${t.status}" data-id="${escapeHtml(t.id || '')}"${attrs || ''}>`
         + cmdMark(t.status)
         + (t.id ? `<span class="cmd-task-id">${escapeHtml(t.id)}</span>` : '')
         + (t.phase ? `<span class="cmd-task-phase">${escapeHtml(t.phase)}</span>` : '')
@@ -50146,6 +50218,52 @@ function pvMount(root, io = PV_HTTP) {
       }).join('');
     }
 
+    function cmdInFlightHtml(doc, pid, recent) {
+      const rows = cmdInFlight(doc, recent, Date.now());
+      if (!rows.length) return '';
+      const key = JSON.stringify(['inflight', pid]);
+      const open = cmdFolds.has(key) ? cmdFolds.get(key) : true;
+      const row = r => {
+        const t = r.task;
+        // Only done rows carry an age: a slice marked doing long ago is not "2 days ago" of work.
+        const age = t.status === 'done' && r.at !== null && typeof fmtAgo === 'function'
+          ? `<span class="cmd-inflight-age">${escapeHtml(fmtAgo(new Date(r.at)))}</span>` : '';
+        return `<li><button type="button" class="cmd-inflight-row" data-status="${t.status}"`
+          + ` data-id="${escapeHtml(t.id)}" data-phase="${escapeHtml(t.phase || '')}"`
+          + ` title="${escapeHtml(t.id + ' ' + t.text)} · show it in the Tree" onclick="cmdInFlightGo(this)">`
+          + cmdMark(t.status) + `<span class="cmd-task-id">${escapeHtml(t.id)}</span>`
+          + `<span class="cmd-inflight-text">${escapeHtml(t.text)}</span>`
+          + `<span class="cmd-inflight-phase" title="${escapeHtml(r.label)}">${escapeHtml(r.label)}</span>${age}</button></li>`;
+      };
+      return `<details class="cmd-inflight"${open ? ' open' : ''} data-def="true"`
+        + ` ontoggle="cmdFoldNote(${escapeHtml(JSON.stringify(key))},this)">`
+        + '<summary title="Doing now, and done in the last 24h when the map\'s history says when">'
+        + '<span class="cmd-tree-caret" aria-hidden="true"></span>'
+        + `In flight <span class="cmd-inflight-n">${rows.length}</span></summary>`
+        + `<ul class="cmd-inflight-rows">${rows.map(row).join('')}</ul></details>`;
+    }
+
+    // A press on an In flight row: that slice in the Tree, its phase open, scrolled to and focused.
+    // Focus and its dimming stay as they are.
+    function cmdInFlightGo(button) {
+      const body = button.closest('.desk-pane-body, .pfd-body');
+      const pid = button.closest('.cmd-pf')?.dataset.key;
+      if (!body || !pid) return;
+      const id = button.dataset.id;
+      cmdStoreSet(cmdPfViewKey(), 'tree');
+      cmdFolds.set(JSON.stringify(['project', pid, button.dataset.phase]), true);
+      cmdPfRepaint();
+      const pf = [...body.querySelectorAll('.cmd-pf')].find(x => x.dataset.key === pid);
+      const el = pf && [...pf.querySelectorAll('.cmd-pf-tree .cmd-task')].find(x => x.dataset.id === id);
+      if (!el) return;
+      body.scrollTop += el.getBoundingClientRect().top - body.getBoundingClientRect().top
+        - pf.querySelector('.cmd-pf-head').getBoundingClientRect().height - 8;
+      el.tabIndex = -1;
+      el.focus({preventScroll: true});
+      el.classList.add('cmd-flash');
+      setTimeout(() => el.classList.remove('cmd-flash'), 1600);
+    }
+
     // A linked document, drawn read-only: no views, only the path, when it was edited and ↻.
     function cmdDocHtml(key, doc) {
       const held = cmdFiles.get(key);
@@ -50207,10 +50325,10 @@ function pvMount(root, io = PV_HTTP) {
       } else {
         const doc = cmdParseProjectFile(held.text);
         const focus = focusOn ? cmdFocusPhase(doc) || null : null;
-        body = view === 'roadmap' ? cmdRoadmapHtml(held.text, pid, focus)
+        body = cmdInFlightHtml(doc, pid, held.recent) + (view === 'roadmap' ? cmdRoadmapHtml(held.text, pid, focus)
           : view === 'tree' ? cmdTreeHtml(doc, pid, focus)
             : view === 'table' ? cmdTableHtml(doc, pid, focus)
-              : `<div class="cmd-pf-md">${cmdTextHtml(held.text, focus, pid)}</div>`;
+              : `<div class="cmd-pf-md">${cmdTextHtml(held.text, focus, pid)}</div>`);
       }
       return `<div class="cmd-pf" data-view="${view}" data-key="${escapeHtml(pid)}"${focusOn ? ' data-focus-mode="1"' : ''}>`
         + `${head}<div class="cmd-pf-body">${body}</div></div>`;
