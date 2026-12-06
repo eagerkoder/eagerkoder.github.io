@@ -71,7 +71,7 @@
   <meta name="theme-color" content="#1a1b26">
   <!-- Stamped by scripts/build.py, exactly as the other two pages' are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-05 07:35 e06dcf51">
+  <meta name="app-built" content="2026-12-05 18:54 f205dba5">
   <!-- Settings' background tint, before first paint; src/app_tint.css draws it. -->
   <script>
     try {
@@ -7671,7 +7671,8 @@ function convWebModeOf(conv) {
     // sees `  Bash(...)` as one more line of the message above. A pass over what was captured,
     // before anything records or drafts it. Ported from `clean_message` in relay/pane_summary.py;
     // the call header is summary_detect.js's `CLAUDE_TOOL`.
-    const CONV_CLAUDE_RESULT = /^\s*⎿  \S|^\s*… \+\d+ lines? \(ctrl\+\w to expand\)/;
+    // Both glyph forms: older Claude draws `⎿` and two spaces, Claude Code 2.1 a space and a no-break space.
+    const CONV_CLAUDE_RESULT = /^\s*⎿(?:  | \u00a0)\S|^\s*… \+\d+ lines? \(ctrl\+\w to expand\)/;
     const CONV_CLAUDE_BANNER = /^\s*[\u2580-\u259f]/;
     const CONV_CLAUDE_QUEUE = /^\s*(?:ctrl\+enter to send now|Press up to edit queued messages)\s*$/;
 
@@ -7693,6 +7694,7 @@ function convWebModeOf(conv) {
       if (agent !== 'claude' || !text) return text;
       if (who === 'user') {
         // A slash command's output and an @-mention's read hang under the prompt; not typed.
+        // A call header after a blank line is the next block, read on the blank half of its glyph.
         const kept = [];
         let fence = '';
         for (const line of text.split('\n')) {
@@ -7700,7 +7702,8 @@ function convWebModeOf(conv) {
           if (mark === '```' || mark === '~~~') {
             if (!fence) fence = mark;
             else if (fence === mark) fence = '';
-          } else if (!fence && CONV_CLAUDE_RESULT.test(line)) break;
+          } else if (!fence && (CONV_CLAUDE_RESULT.test(line) || kept.length > 1
+              && !kept[kept.length - 1].trim() && CLAUDE_TOOL.test(line.trim()))) break;
           if (fence || !CONV_CLAUDE_QUEUE.test(line)) kept.push(line);
         }
         return kept.join('\n').trim();
