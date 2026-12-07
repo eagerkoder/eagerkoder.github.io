@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#1a1d22">
   <!-- Stamped by scripts/build.py, exactly as index.html's are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-06 13:17 3a92d424">
+  <meta name="app-built" content="2026-12-07 14:31 c489d8a0">
   <script>
     // A storage namespace for this page, from `?ns=<name>`: another machine's room opened here
     // through this relay (`remote_rooms.js`) is this same app at this same origin, talking to that
@@ -1764,14 +1764,30 @@
 
     .desk-float .desk-hang-btn svg { display: block; }
 
-    /* The phone's two rows on one line: how the thread is drawn on the left, what is done to it on
+    /* The left corner hangs the phone's two rows, one under the other; see deskFloatLeftHtml. A row
+       with nothing on in it has no height, so the corner closes up to one row. */
+    .desk-float.left {
+      flex-direction: column;
+      align-items: flex-start;
+    }
+
+    .desk-hang-row {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .desk-hang-row:not(:has(.desk-hang-btn.on)) { display: none; }
+
+    /* The phone's corners on one line: how the thread is drawn on the left, what is done to it on
        the right. A narrow column wraps the right row under the left rather than letting them
-       overlap, and keeps it against the right edge. */
+       overlap, and keeps it against the right edge. Top-aligned, so the right row stays level
+       with the left corner's first row when it hangs a second. */
     .desk-lane-row {
       align-self: stretch;
       display: flex;
       flex-wrap: wrap;
-      align-items: center;
+      align-items: flex-start;
       gap: 4px;
       min-width: 0;
     }
@@ -39438,12 +39454,15 @@ convApplyTint();
       `<button type="button" class="desk-hang-btn" data-hang="${role}"` +
       ` title="${label}" aria-label="${label}">${body}</button>`).join('');
 
-    // The left row: the phone's `.hang-float.left`. Both drawing switches are one stored
-    // preference read by every column and by the other page, so a press here moves the phone too;
-    // so is the send guard, which is a habit of the device rather than of one column.
+    // The left corner: the phone's `.hang-float.left`, in the phone's two rows — how the thread is
+    // drawn, the send guard and Usage on the first, and on the second the two that open something
+    // over the room (the app preview and PROJECT.md). A row with nothing on folds away. Both
+    // drawing switches are one stored preference read by every column and by the other page, so a
+    // press here moves the phone too; so is the send guard, which is a habit of the device rather
+    // than of one column.
     function deskFloatLeftHtml() {
       const icon = deskHangIcon;
-      return deskHangButtons([
+      return '<div class="desk-hang-row">' + deskHangButtons([
         // The paragraph view: an answer under the question that produced it, in one bubble. The
         // icon is the pair itself — a short line over a rule over two long ones.
         ['para', 'Show each answer under the question that produced it',
@@ -39460,10 +39479,31 @@ convApplyTint();
         // The usage planner in a dialog (usage_dialog.js): which account to be on before the next
         // send, without leaving the room. The icon is a gauge.
         ['usage', 'Usage: accounts, room and the next switch (Alt+U)', icon(15, '<path d="M2 16.5A10 10 0 0 1 7 7.84" style="stroke:var(--green)"/><path d="M7 7.84a10 10 0 0 1 10 0" style="stroke:var(--orange)"/><path d="M17 7.84A10 10 0 0 1 22 16.5" style="stroke:var(--red)"/><path d="M12 16.5l5-6" /><circle cx="12" cy="16.5" r="1.5" />')],
+      ]) + '</div><div class="desk-hang-row">' + deskHangButtons([
         // App preview (app_preview.js): a dev server here or on a linked machine, in a dialog.
         // The icon is a window playing.
         ['preview', 'Preview a web app (Alt+P)', icon(15, '<rect x="3" y="4" width="18" height="16" rx="2" stroke="#4f8ff7" /><path d="M3 8.5h18" stroke="#a66bf2" /><path d="M9 10.75v7l6.5-3.5z" stroke="#2fb760" fill="#2fb760" />')],
-      ]);
+        // The column's Project's PROJECT.md, in the phone's dialog over the page
+        // (project_file_dialog.js), or with Shift in a column of its own. Offered over a room or
+        // an agent pane of a Project.
+        ['project', 'PROJECT.md: this Project’s file (Shift-click for a column beside)',
+         icon(15, '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />' +
+              '<polyline points="14 3 14 8 19 8" /><path d="M9 13h6M9 17h4" />')],
+      ]) + '</div>';
+    }
+
+    // The Project a column belongs to, for its PROJECT.md button: a room's first Project — what its
+    // members name, a Commander over it, its bench (command_shell.js's rule, the phone's too) — or
+    // the Project the relay placed an agent pane in. '' when it has none or this page cannot draw
+    // a Project file.
+    function deskColumnProject(tab, pane) {
+      if (!tab || typeof pfdOpen !== 'function') return '';
+      if (tab.kind !== 'conversation') return (pane && pane.agent && pane.project_id) || '';
+      const conv = loadConvIndex().find(c => c.id === tab.key);
+      if (!conv || typeof cmdRoomProjects !== 'function') return '';
+      const pids = cmdRoomProjects(conv, agents, typeof projects !== 'undefined' ? projects : [],
+        typeof cmdSessions !== 'undefined' ? cmdSessions : []);
+      return pids.values().next().value || '';
     }
 
     // The right row: the phone's `.hang-float`, after the step between an agent's messages, which
@@ -39605,6 +39645,7 @@ convApplyTint();
       }
       on('usage', conv && typeof usageOpen === 'function');
       on('preview', conv && typeof previewOffered === 'function' && previewOffered());
+      on('project', !!deskColumnProject(tab, pane));
       const tintBtn = on('tint', conv);
       if (tintBtn) {
         const state = typeof convTintState === 'function' ? convTintState() : 'normal';
@@ -39728,11 +39769,11 @@ convApplyTint();
         // Every one of these acts on this column, so the column takes focus first: the room a ⚖
         // appoints an arbitrator for is the one the focused column is drawing.
         if (btn.dataset.hang !== 'last') deskSetFocus(col);
-        deskHangAct(col, btn.dataset.hang, frame);
+        deskHangAct(col, btn.dataset.hang, frame, e);
       });
     }
 
-    function deskHangAct(i, what, frame) {
+    function deskHangAct(i, what, frame, e) {
       const body = frame.querySelector('.desk-pane-body');
       const tab = deskTabFor((deskColumns[i] || {}).tabKey);
       const conv = !!tab && tab.kind === 'conversation';
@@ -39758,6 +39799,16 @@ convApplyTint();
       if (what === 'guard') { toggleSendGuard(); deskRenderAll(); return; }
       if (what === 'usage') { usageOpen(); return; }
       if (what === 'preview') { previewOpen(); return; }
+      if (what === 'project') {
+        const pid = deskColumnProject(tab, conv ? null : deskPaneOfTab(tab));
+        // The phone's dialog, floating over the page like Usage and the app preview; Shift for a
+        // column of its own beside the room, as a link in the file and the command page's rail
+        // open it.
+        if (!pid) return;
+        if (e && e.shiftKey && pfdColumnOffered()) pfdToColumn(pid);
+        else pfdOpen(pid);
+        return;
+      }
       if (what === 'arb') { arbOpenFromConv(); return; }
       if (what === 'cmd') { cmdOpenFromConv(); return; }
       if (what === 'loop') { loopOpenFromConv(); return; }
@@ -43030,7 +43081,17 @@ convApplyTint();
     //
     // Never over that selection — it is what Summary and Transfer read — and never while an overlay
     // owns the keyboard.
+    // Set while the keyboard moves the reader without writing — the bare arrows and Esc, with nothing
+    // focused. Every path that opens a tab readies the composer, which is right for a click and wrong
+    // here: the caret would take the next arrow for itself.
+    let deskReading = false;
+    function deskWhileReading(fn) {
+      deskReading = true;
+      try { fn(); } finally { deskReading = false; }
+    }
+
     function deskFocusComposer() {
+      if (deskReading) return;
       const sel = window.getSelection();
       if (sel && !sel.isCollapsed) return;
       const overlay = document.getElementById('deskOverlay');
@@ -49910,12 +49971,22 @@ function pvMount(root, io = PV_HTTP) {
       cmdPfRepaint();
     }
 
-    // The phone draws the Project file in a dialog (project_file_dialog.js) and not a column.
-    function cmdPfPhone() { return typeof pfdRender === 'function'; }
+    // The phone draws the Project file in a dialog (project_file_dialog.js) and not a column. The
+    // desktop loads the dialog too, for a column's PROJECT.md button, and keeps its own view and
+    // focus for it: this is the page, not where the file is drawn.
+    function cmdPfPhone() { return typeof pfdRender === 'function' && typeof deskOpen !== 'function'; }
+
+    // Where the file is drawn and its links open: the dialog while it is up — always on the phone —
+    // else the column it is in. The dialog is modal, so no column is pressed while it is open.
+    function cmdPfInDialog() {
+      if (cmdPfPhone()) return true;
+      const dlg = document.getElementById('pfdDlg');
+      return !!(dlg && dlg.open);
+    }
 
     function cmdPfRepaint() {
       if (typeof deskRenderColumns === 'function') deskRenderColumns();
-      if (cmdPfPhone()) pfdRender();
+      if (typeof pfdRender === 'function') pfdRender();
     }
 
     // The phone keeps its own view and focus, so a browser that opens both pages does not carry a
@@ -50040,7 +50111,7 @@ function pvMount(root, io = PV_HTTP) {
       if (at < 0 || at >= cmdNav.list.length) return;
       cmdNav.at = at;
       const key = cmdNav.list[at];
-      if (cmdPfPhone()) pfdShow(key);
+      if (cmdPfInDialog()) pfdShow(key);
       else deskOpen('project', key, cmdTabLabel(key, typeof projects !== 'undefined' ? projects : []));
       cmdAskProjectFile(key, false);
     }
@@ -50108,7 +50179,7 @@ function pvMount(root, io = PV_HTTP) {
     // Here, as a link does; Cmd/Ctrl for a tab behind this one, Shift for a column of its own.
     function cmdDocLinkClick(e, el) {
       const pid = el.dataset.pid, path = el.dataset.path;
-      if (e && (e.metaKey || e.ctrlKey) && !cmdPfPhone()) cmdOpenDocTab(pid, path);
+      if (e && (e.metaKey || e.ctrlKey) && !cmdPfInDialog()) cmdOpenDocTab(pid, path);
       else cmdOpenDoc(pid, path, !!(e && e.shiftKey), el);
     }
 
@@ -50626,7 +50697,7 @@ function pvMount(root, io = PV_HTTP) {
     }
 
     function cmdRender() {
-      if (cmdPfPhone()) { pfdSync(); pfdRender(); }
+      if (typeof pfdRender === 'function') { pfdSync(); pfdRender(); }
       if (!CMD_PAGE) return;
       const rail = document.getElementById('cmdRailRows');
       const panel = document.getElementById('cmdAgentRows');
@@ -50643,7 +50714,7 @@ function pvMount(root, io = PV_HTTP) {
     // --- opening things ---
 
     function cmdOpenRoom(id, split, aid) {
-      if (cmdPfPhone()) { pfdOpenRoom(id); return; }
+      if (cmdPfInDialog()) { pfdOpenRoom(id); return; }
       const conv = id && readConvIndex().find(c => c.id === id);
       if (!conv) { showToast('That room is not in the conversation index yet.'); return; }
       if (aid) deskTargets.set(id, aid);
@@ -50662,12 +50733,12 @@ function pvMount(root, io = PV_HTTP) {
     // `from` is the link pressed, when it was one inside a Project file: that step is what Back
     // walks back over.
     function cmdOpenDoc(pid, path, split, from) {
-      if (cmdPfPhone()) split = false;
+      if (cmdPfInDialog()) split = false;
       const key = cmdDocKey(pid, path);
       const label = cmdTabLabel(key, typeof projects !== 'undefined' ? projects : []);
       const src = from && from.closest && from.closest('.cmd-pf[data-key]');
       if (!split && src) cmdNavStep(src.dataset.key, key);
-      if (cmdPfPhone()) pfdShow(key);
+      if (cmdPfInDialog()) pfdShow(key);
       else if (split) deskOpenSplit('project', key, label);
       else deskOpen('project', key, label);
       cmdAskProjectFile(key, true);
@@ -50959,6 +51030,191 @@ function pvMount(root, io = PV_HTTP) {
       for (const b of document.querySelectorAll('#cmdAgents [data-cmd-tab]')) {
         b.addEventListener('click', () => { cmdTab = b.dataset.cmdTab; cmdRender(); });
       }
+    }
+
+  </script>
+  <script>
+// --- The Project file dialog (phone) ---------------------------------------------------------
+//
+// PROJECT.md over any conversation of a Project, a press away without leaving the thread. Opened by
+// the document button in the thread's hanging controls: the pane's row (`#paneProjectFile`) and
+// the conversation window's left row (`#convProjectFile`), each shown only when what is on screen
+// belongs to a Project.
+//
+// The desktop loads it too: a column's left corner carries the same button (desktop_conversation.js),
+// which opens this dialog with the Project already chosen (`pfdOpen`), and the file keeps the
+// desktop's own view, focus and text size there.
+//
+// The drawing is the desktop's own: command_shell.js renders the file (`cmdProjectHtml`) with its
+// four views, folds, Focus and the linked documents, and fetches it over this page's socket
+// (`project_file`, `project_doc`). This file is only the dialog around it and the phone's answers
+// to the three places a column would have been used: repaint (`pfdRender`), show a linked document
+// in place (`pfdShow`), and open a room (`pfdOpenRoom`). Focus is on by default here, and the Tree
+// is the default view, because a phone screen has room for the phase under way and little else.
+
+    const PFD_CSS = `
+      dialog#pfdDlg { width: min(900px, calc(100vw - 32px)); height: calc(100vh - 48px);
+        max-width: none; max-height: none; padding: 0; border: 1px solid var(--border);
+        border-radius: 12px; background: var(--bg); color: var(--text); overflow: hidden;
+        box-shadow: 0 8px 30px rgba(0,0,0,.45);
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+        /* The desktop's tokens, which project_file.css is written in, as this page's. */
+        --term-bg: var(--bg); --term-text: var(--text); --term-muted: var(--muted);
+        --term-dim: var(--muted); --term-border: var(--border); --term-str: var(--orange);
+        --term-active-bg: color-mix(in srgb, var(--text) 8%, var(--surface));
+        --term-tab-active-bg: color-mix(in srgb, var(--blue) 22%, var(--surface));
+        --term-tab-active-text: var(--text); --accent: var(--blue); --radius-md: 4px;
+        --desk-font: 14px; }
+      @media (max-width: 600px) {
+        dialog#pfdDlg { width: 100vw; height: 100dvh; border: 0; border-radius: 0; }
+      }
+      dialog#pfdDlg[open] { display: flex; flex-direction: column; }
+      dialog#pfdDlg::backdrop { background: rgb(0 0 0 / 0.45); }
+      .pfd-head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 44px;
+        padding: 0 4px 0 14px; border-bottom: 1px solid var(--border); font-size: 0.85rem; }
+      .pfd-title { flex: 1; min-width: 0; font-weight: 600; overflow: hidden;
+        text-overflow: ellipsis; white-space: nowrap; }
+      .pfd-title span { color: var(--muted); font-weight: 400; }
+      .pfd-close { background: none; border: none; color: var(--muted); cursor: pointer;
+        min-width: 44px; min-height: 44px; border-radius: 4px; font-size: 22px; padding: 0; }
+      .pfd-close:hover { color: var(--text); }
+      .pfd-close:focus-visible { outline: 2px solid var(--blue); outline-offset: -3px; }
+      .pfd-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+      .pfd-body .cmd-pf-body { padding: 0.6em 0.9em 2em; }
+      .pfd-body .cmd-pf-btn { min-height: 32px; }
+      .pfd-body .desk-empty { margin: 0; color: var(--muted); }
+    `;
+
+    // The Project the dialog is for, and what it is showing: that Project's id for PROJECT.md, or
+    // `cmdDocKey` for a document the file links to.
+    let pfdPid = '', pfdKey = '';
+    // Focus scrolls to the phase under way once, when the file first arrives after an open.
+    let pfdScrollPending = false;
+    // What was last written, so a repaint that changes nothing keeps the folds the reader turned
+    // and their text selection.
+    let pfdHtml = '';
+
+    function pfdDialog() {
+      let dlg = document.getElementById('pfdDlg');
+      if (dlg) return dlg;
+      const style = document.createElement('style');
+      style.textContent = PFD_CSS;
+      document.head.appendChild(style);
+      dlg = document.createElement('dialog');
+      dlg.id = 'pfdDlg';
+      dlg.setAttribute('aria-labelledby', 'pfdTitle');
+      dlg.innerHTML = '<div class="pfd-head">' + docSign(16)
+        + '<span class="pfd-title" id="pfdTitle"></span>'
+        + (pfdColumnOffered() ? '<button type="button" class="pfd-close pfd-col"'
+          + ' title="Open in a column beside the room" aria-label="Open in a column beside the room">'
+          + '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"'
+          + ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+          + '<rect x="3" y="4" width="18" height="16" rx="2" /><path d="M14 4v16" /></svg></button>' : '')
+        + '<button type="button" class="pfd-close" aria-label="Close PROJECT.md">×</button></div>'
+        + '<div class="pfd-body"></div>';
+      dlg.querySelector('.pfd-close:not(.pfd-col)').addEventListener('click', () => dlg.close());
+      dlg.querySelector('.pfd-col')?.addEventListener('click', () => pfdToColumn(pfdKey));
+      dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
+      document.body.appendChild(dlg);
+      return dlg;
+    }
+
+    function pfdLabel(pid) {
+      const p = (typeof projects !== 'undefined' ? projects : []).find(x => x.id === pid);
+      return (p && p.label) || pid;
+    }
+
+    // The open pane's Project, as the relay placed it.
+    function pfdPanePid() {
+      const a = typeof activeAgent === 'function' ? activeAgent() : null;
+      return (a && a.project_id) || '';
+    }
+
+    // The conversation window's: the first Project its members, a Commander over it or its bench
+    // name. ponytail: a room holding two Projects' agents opens the first; a picker in the head if
+    // that is ever wrong.
+    function pfdConvPid() {
+      if (typeof convViewId === 'undefined' || !convViewId || typeof loadConvIndex !== 'function') return '';
+      const conv = loadConvIndex().find(c => c.id === convViewId);
+      if (!conv) return '';
+      const pids = cmdRoomProjects(conv, typeof agents !== 'undefined' ? agents : [],
+        typeof projects !== 'undefined' ? projects : [], typeof cmdSessions !== 'undefined' ? cmdSessions : []);
+      return pids.values().next().value || '';
+    }
+
+    // Called by hangSync with the rest of the hanging controls.
+    function pfdSync() {
+      document.getElementById('paneProjectFile')?.classList.toggle('on', !!pfdPanePid());
+      document.getElementById('convProjectFile')?.classList.toggle('on', !!pfdConvPid());
+    }
+
+    function pfdOpenFrom(where) {
+      const pid = where === 'conv' ? pfdConvPid() : pfdPanePid();
+      if (pid) pfdOpen(pid);
+    }
+
+    function pfdOpen(pid) {
+      const dlg = pfdDialog();
+      pfdPid = pid;
+      document.getElementById('pfdTitle').innerHTML = 'PROJECT.md <span>· '
+        + escapeHtml(pfdLabel(pid)) + '</span>';
+      cmdNav = {list: [pid], at: 0};
+      if (!dlg.open) dlg.showModal();
+      pfdShow(pid);
+      cmdAskProjectFile(pid, true);
+      dlg.querySelector('.pfd-close:not(.pfd-col)').focus();
+    }
+
+    // PROJECT.md or one of its documents, from the top; the file itself scrolls to its focus.
+    function pfdShow(key) {
+      pfdKey = key;
+      pfdScrollPending = key === pfdPid;
+      pfdHtml = '';
+      const body = document.querySelector('#pfdDlg .pfd-body');
+      if (body) body.scrollTop = 0;
+      cmdAskProjectFile(key, false);
+      pfdRender();
+    }
+
+    function pfdRender() {
+      const dlg = document.getElementById('pfdDlg');
+      if (!dlg || !dlg.open || !pfdKey) return;
+      cmdAskProjectFile(pfdKey, false);
+      const body = dlg.querySelector('.pfd-body');
+      const html = cmdProjectHtml(pfdKey);
+      if (html !== pfdHtml) { pfdHtml = html; body.innerHTML = html; }
+      const held = cmdFiles.get(pfdKey);
+      if (pfdScrollPending && held && held.text) {
+        pfdScrollPending = false;
+        if (cmdPfFocus()) cmdPfScrollToFocus(body);
+      }
+    }
+
+    // The desktop's other way to read it, the one the command page's rail and a Shift-click use: a
+    // column of its own beside the room. Offered where the page has columns to split — not on a
+    // framed room.html, which shows one room alone.
+    function pfdColumnOffered() {
+      return typeof deskOpenSplit === 'function' && typeof DESK_ROOM !== 'undefined' && DESK_ROOM === null;
+    }
+
+    // The file or the document the dialog was showing, moved into that column. Already a column of
+    // its own: that column takes focus, rather than the split's toggle folding it away.
+    function pfdToColumn(key) {
+      if (!key || !pfdColumnOffered()) return;
+      document.getElementById('pfdDlg')?.close();
+      const tabKey = deskTabKey('project', key);
+      if (deskSplitKeys().includes(tabKey)) { deskFocusColumnFor(tabKey); deskRenderAll(); return; }
+      deskOpenSplit('project', key, cmdTabLabel(key, typeof projects !== 'undefined' ? projects : []));
+      cmdAskProjectFile(key, true);
+    }
+
+    // A Commander's room, from "mentioned by": the dialog gives way to the conversation — the
+    // phone's conversation window, or on the desktop the room selected as its sidebar would.
+    function pfdOpenRoom(id) {
+      document.getElementById('pfdDlg')?.close();
+      if (!id) return;
+      if (typeof deskOpen === 'function') cmdOpenRoom(id);
+      else if (typeof openConversation === 'function') openConversation(id);
     }
 
   </script>
@@ -51598,10 +51854,10 @@ function pvMount(root, io = PV_HTTP) {
           if (n < deskColumns.length) { deskSetFocus(n); deskFocusComposer(); e.preventDefault(); }
         }
       });
-      // Letting go of ⌥ or of ⌘/Ctrl ends a walk through the places used; so does leaving the window,
-      // whose keyup this page never sees.
+      // Letting go of ⌥ or of ⌘/Ctrl ends a modifier-held walk. Leaving the window ends either kind,
+      // since this page never sees its keyup.
       document.addEventListener('keyup', e => {
-        if (e.key === 'Alt' || e.key === 'Meta' || e.key === 'Control') deskWalkEnd();
+        if (deskWalk && !deskWalk.bare && (e.key === 'Alt' || e.key === 'Meta' || e.key === 'Control')) deskWalkEnd();
       });
       window.addEventListener('blur', deskWalkEnd);
       // Focus follows the click, so the singletons follow the pane the user is looking at.
@@ -51723,6 +51979,102 @@ function pvMount(root, io = PV_HTTP) {
       }, true);
     }
 
+    // --- Esc, Enter, the arrows and typing with nothing in front ---
+    //
+    // A column is always selected, so bare keys make the keyboard's round trip between reading and
+    // writing. Esc lets go of what has focus — the composer blurs itself, and anything else focused
+    // is let go here — and Esc again, with nothing focused, puts the selected room's conversation
+    // back in front, in the switchable column. With nothing focused the arrows move the reader and
+    // leave the composer alone: ← → select the column beside, and ↑ ↓ walk the panes in the order
+    // they were used — ⌘⌥[ ]'s walk, ↑ further back and ↓ forward again, ended by any other key
+    // or a click, which makes the one landed on the latest. With nothing focused, typing writes: a character
+    // goes into the selected column's composer, focused on the keydown so the key itself lands
+    // there (a `/` or `@` opening its palette as it would typed in the field), and Enter just
+    // goes back into it. All of it stands down while anything is open in front of the columns,
+    // judged before any other handler has the key: a menu or sheet that Esc closes is closed by its
+    // own handler and must not also move the page underneath it.
+    const DESK_ARROW_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
+    const DESK_MODIFIER_KEYS = new Set(['Shift', 'Alt', 'Meta', 'Control', 'CapsLock']);
+    const DESK_IN_FRONT = 'dialog[open], [role="dialog"], [role="menu"], [aria-modal="true"], .app-overlay';
+
+    function deskSomethingInFront() {
+      if (typeof deskCmdIsOpen === 'function' && deskCmdIsOpen()) return true;
+      if (typeof ltermShown === 'function' && ltermShown()) return true;
+      const overlay = document.getElementById('deskOverlay');
+      if (overlay && !overlay.hidden) return true;
+      if (DESK_ESC_SHEETS.some(([id]) => {
+        const el = document.getElementById(id);
+        return el && el.style && el.style.display !== 'none' && el.style.display !== '';
+      })) return true;
+      return [...document.querySelectorAll(DESK_IN_FRONT)].some(el =>
+        el.checkVisibility ? el.checkVisibility() : el.getClientRects().length > 0);
+    }
+
+    // The selected room's conversation, in the column it lives in — the switchable one unless it
+    // was split into its own. False when that is already the selected column, or there is no room
+    // to go back to (room.html shows nothing else).
+    function deskBackToRoom() {
+      if (DESK_ROOM !== null || !deskSelectedConv) return false;
+      const conv = readConvIndex().find(c => c.id === deskSelectedConv);
+      if (!conv) return false;
+      const col = deskColumns[deskFocus];
+      if (col && col.tabKey === deskTabKey('conversation', conv.id)) return false;
+      // deskOpen readies the composer, which is Enter's to do: Esc leaves the reader reading.
+      deskWhileReading(() => deskOpen('conversation', conv.id, conv.name || conv.id));
+      return true;
+    }
+
+    // A walk the bare arrows started has no key held to let go of, so the next other key or a click
+    // ends it instead.
+    function deskEndBareWalk() {
+      if (deskWalk && deskWalk.bare) deskWalkEnd();
+    }
+
+    function deskBindBareKeys() {
+      // On the window and captured, so it runs before every handler that might close something.
+      window.addEventListener('keydown', e => {
+        if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown' && !DESK_MODIFIER_KEYS.has(e.key)) deskEndBareWalk();
+        if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+        const typed = e.key.length === 1;
+        const arrow = DESK_ARROW_KEYS.has(e.key);
+        if (!typed && (e.shiftKey || (!arrow && e.key !== 'Escape' && e.key !== 'Enter'))) return;
+        if (deskSomethingInFront()) return;
+        const el = document.activeElement;
+        const idle = !el || el === document.body || el === document.documentElement;
+        if (arrow) {
+          if (!idle) return;
+          e.preventDefault();
+          if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+            deskSetFocus(deskFocus + (e.key === 'ArrowLeft' ? -1 : 1));
+            return;
+          }
+          deskWhileReading(() => deskWalkStep('pane', e.key === 'ArrowUp' ? 1 : -1));
+          if (deskWalk) deskWalk.bare = true;
+          return;
+        }
+        if (typed || e.key === 'Enter') {
+          if (!idle) return;
+          const root = deskComposerRoot(deskFocus);
+          if (!root || root.hidden) return;
+          // Enter only moves the caret; a character is let through to the field it now lands in.
+          if (!typed) e.preventDefault();
+          deskFocusComposer();
+          return;
+        }
+        if (idle) {
+          if (deskBackToRoom()) e.preventDefault();
+          return;
+        }
+        // A field keeps its own Escape: the composer blurs itself, the sidebar's search clears.
+        // Anything else holding focus — a button just pressed, a tab — is let go.
+        if (el.isContentEditable || el.matches('input, textarea, select')) return;
+        if (el.tagName === 'IFRAME') return;
+        el.blur();
+        e.preventDefault();
+      }, true);
+      window.addEventListener('pointerdown', deskEndBareWalk, true);
+    }
+
     // --- boot ---
 
     function deskBoot() {
@@ -51733,6 +52085,7 @@ function pvMount(root, io = PV_HTTP) {
       deskBindTransfer();
       deskBindKeys();
       deskBindEscape();
+      deskBindBareKeys();
       deskBindCommand();
       deskLoadSizes();
       deskBindGrips();

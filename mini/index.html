@@ -11,7 +11,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-06 13:17 3a92d424">
+  <meta name="app-built" content="2026-12-07 14:31 c489d8a0">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -58415,12 +58415,22 @@ function studioCardHtml() {
       cmdPfRepaint();
     }
 
-    // The phone draws the Project file in a dialog (project_file_dialog.js) and not a column.
-    function cmdPfPhone() { return typeof pfdRender === 'function'; }
+    // The phone draws the Project file in a dialog (project_file_dialog.js) and not a column. The
+    // desktop loads the dialog too, for a column's PROJECT.md button, and keeps its own view and
+    // focus for it: this is the page, not where the file is drawn.
+    function cmdPfPhone() { return typeof pfdRender === 'function' && typeof deskOpen !== 'function'; }
+
+    // Where the file is drawn and its links open: the dialog while it is up — always on the phone —
+    // else the column it is in. The dialog is modal, so no column is pressed while it is open.
+    function cmdPfInDialog() {
+      if (cmdPfPhone()) return true;
+      const dlg = document.getElementById('pfdDlg');
+      return !!(dlg && dlg.open);
+    }
 
     function cmdPfRepaint() {
       if (typeof deskRenderColumns === 'function') deskRenderColumns();
-      if (cmdPfPhone()) pfdRender();
+      if (typeof pfdRender === 'function') pfdRender();
     }
 
     // The phone keeps its own view and focus, so a browser that opens both pages does not carry a
@@ -58545,7 +58555,7 @@ function studioCardHtml() {
       if (at < 0 || at >= cmdNav.list.length) return;
       cmdNav.at = at;
       const key = cmdNav.list[at];
-      if (cmdPfPhone()) pfdShow(key);
+      if (cmdPfInDialog()) pfdShow(key);
       else deskOpen('project', key, cmdTabLabel(key, typeof projects !== 'undefined' ? projects : []));
       cmdAskProjectFile(key, false);
     }
@@ -58613,7 +58623,7 @@ function studioCardHtml() {
     // Here, as a link does; Cmd/Ctrl for a tab behind this one, Shift for a column of its own.
     function cmdDocLinkClick(e, el) {
       const pid = el.dataset.pid, path = el.dataset.path;
-      if (e && (e.metaKey || e.ctrlKey) && !cmdPfPhone()) cmdOpenDocTab(pid, path);
+      if (e && (e.metaKey || e.ctrlKey) && !cmdPfInDialog()) cmdOpenDocTab(pid, path);
       else cmdOpenDoc(pid, path, !!(e && e.shiftKey), el);
     }
 
@@ -59131,7 +59141,7 @@ function studioCardHtml() {
     }
 
     function cmdRender() {
-      if (cmdPfPhone()) { pfdSync(); pfdRender(); }
+      if (typeof pfdRender === 'function') { pfdSync(); pfdRender(); }
       if (!CMD_PAGE) return;
       const rail = document.getElementById('cmdRailRows');
       const panel = document.getElementById('cmdAgentRows');
@@ -59148,7 +59158,7 @@ function studioCardHtml() {
     // --- opening things ---
 
     function cmdOpenRoom(id, split, aid) {
-      if (cmdPfPhone()) { pfdOpenRoom(id); return; }
+      if (cmdPfInDialog()) { pfdOpenRoom(id); return; }
       const conv = id && readConvIndex().find(c => c.id === id);
       if (!conv) { showToast('That room is not in the conversation index yet.'); return; }
       if (aid) deskTargets.set(id, aid);
@@ -59167,12 +59177,12 @@ function studioCardHtml() {
     // `from` is the link pressed, when it was one inside a Project file: that step is what Back
     // walks back over.
     function cmdOpenDoc(pid, path, split, from) {
-      if (cmdPfPhone()) split = false;
+      if (cmdPfInDialog()) split = false;
       const key = cmdDocKey(pid, path);
       const label = cmdTabLabel(key, typeof projects !== 'undefined' ? projects : []);
       const src = from && from.closest && from.closest('.cmd-pf[data-key]');
       if (!split && src) cmdNavStep(src.dataset.key, key);
-      if (cmdPfPhone()) pfdShow(key);
+      if (cmdPfInDialog()) pfdShow(key);
       else if (split) deskOpenSplit('project', key, label);
       else deskOpen('project', key, label);
       cmdAskProjectFile(key, true);
@@ -59475,6 +59485,10 @@ function studioCardHtml() {
 // the conversation window's left row (`#convProjectFile`), each shown only when what is on screen
 // belongs to a Project.
 //
+// The desktop loads it too: a column's left corner carries the same button (desktop_conversation.js),
+// which opens this dialog with the Project already chosen (`pfdOpen`), and the file keeps the
+// desktop's own view, focus and text size there.
+//
 // The drawing is the desktop's own: command_shell.js renders the file (`cmdProjectHtml`) with its
 // four views, folds, Focus and the linked documents, and fetches it over this page's socket
 // (`project_file`, `project_doc`). This file is only the dialog around it and the phone's answers
@@ -59535,9 +59549,15 @@ function studioCardHtml() {
       dlg.setAttribute('aria-labelledby', 'pfdTitle');
       dlg.innerHTML = '<div class="pfd-head">' + docSign(16)
         + '<span class="pfd-title" id="pfdTitle"></span>'
+        + (pfdColumnOffered() ? '<button type="button" class="pfd-close pfd-col"'
+          + ' title="Open in a column beside the room" aria-label="Open in a column beside the room">'
+          + '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"'
+          + ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+          + '<rect x="3" y="4" width="18" height="16" rx="2" /><path d="M14 4v16" /></svg></button>' : '')
         + '<button type="button" class="pfd-close" aria-label="Close PROJECT.md">×</button></div>'
         + '<div class="pfd-body"></div>';
-      dlg.querySelector('.pfd-close').addEventListener('click', () => dlg.close());
+      dlg.querySelector('.pfd-close:not(.pfd-col)').addEventListener('click', () => dlg.close());
+      dlg.querySelector('.pfd-col')?.addEventListener('click', () => pfdToColumn(pfdKey));
       dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
       document.body.appendChild(dlg);
       return dlg;
@@ -59586,7 +59606,7 @@ function studioCardHtml() {
       if (!dlg.open) dlg.showModal();
       pfdShow(pid);
       cmdAskProjectFile(pid, true);
-      dlg.querySelector('.pfd-close').focus();
+      dlg.querySelector('.pfd-close:not(.pfd-col)').focus();
     }
 
     // PROJECT.md or one of its documents, from the top; the file itself scrolls to its focus.
@@ -59614,10 +59634,31 @@ function studioCardHtml() {
       }
     }
 
-    // A Commander's room, from "mentioned by": the dialog gives way to the conversation.
+    // The desktop's other way to read it, the one the command page's rail and a Shift-click use: a
+    // column of its own beside the room. Offered where the page has columns to split — not on a
+    // framed room.html, which shows one room alone.
+    function pfdColumnOffered() {
+      return typeof deskOpenSplit === 'function' && typeof DESK_ROOM !== 'undefined' && DESK_ROOM === null;
+    }
+
+    // The file or the document the dialog was showing, moved into that column. Already a column of
+    // its own: that column takes focus, rather than the split's toggle folding it away.
+    function pfdToColumn(key) {
+      if (!key || !pfdColumnOffered()) return;
+      document.getElementById('pfdDlg')?.close();
+      const tabKey = deskTabKey('project', key);
+      if (deskSplitKeys().includes(tabKey)) { deskFocusColumnFor(tabKey); deskRenderAll(); return; }
+      deskOpenSplit('project', key, cmdTabLabel(key, typeof projects !== 'undefined' ? projects : []));
+      cmdAskProjectFile(key, true);
+    }
+
+    // A Commander's room, from "mentioned by": the dialog gives way to the conversation — the
+    // phone's conversation window, or on the desktop the room selected as its sidebar would.
     function pfdOpenRoom(id) {
       document.getElementById('pfdDlg')?.close();
-      if (id && typeof openConversation === 'function') openConversation(id);
+      if (!id) return;
+      if (typeof deskOpen === 'function') cmdOpenRoom(id);
+      else if (typeof openConversation === 'function') openConversation(id);
     }
 
   </script>
