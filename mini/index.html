@@ -11,7 +11,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-08 07:50 07dee89f">
+  <meta name="app-built" content="2026-12-08 08:11 066f87a7">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -31630,6 +31630,7 @@ function convWebModeOf(conv) {
     // the call header is summary_detect.js's `CLAUDE_TOOL`.
     // Both glyph forms: older Claude draws `⎿` and two spaces, Claude Code 2.1 a space and a no-break space.
     const CONV_CLAUDE_RESULT = /^\s*⎿(?:  | \u00a0)\S|^\s*… \+\d+ lines? \(ctrl\+\w to expand\)/;
+    const CONV_CLAUDE_FOLD_SUMMARY = /^\s*(?:Read \d+ files?|(?:Searched|Searching) for \d+ patterns?)\b.*\(ctrl\+\w to expand\)\s*$/;
     const CONV_CLAUDE_BANNER = /^\s*[\u2580-\u259f]/;
     const CONV_CLAUDE_QUEUE = /^\s*(?:ctrl\+enter to send now|Press up to edit queued messages)\s*$/;
 
@@ -31683,7 +31684,7 @@ function convWebModeOf(conv) {
           continue;
         }
         // A fold summary (`Read 1 file (ctrl+o to expand)`) is chrome, and it changes between reads.
-        if (lines.length === 1 && /\(ctrl\+\w to expand\)\s*$/.test(lines[0])) continue;
+        if (lines.length === 1 && CONV_CLAUDE_FOLD_SUMMARY.test(lines[0])) continue;
         if (lines.some(l => CONV_CLAUDE_BANNER.test(l) && l.includes('Claude Code v'))) {
           lines = lines.filter(l => !CONV_CLAUDE_BANNER.test(l));
         }
@@ -58963,6 +58964,14 @@ function studioCardHtml() {
     // markup carries the query, so a repaint keeps it; `cmdPfAfterDraw` marks the hits again and
     // gives the bar back its focus when a repaint replaced it under the reader's typing.
     const cmdPfFind = {q: '', scope: 'text', at: 0};
+    document.addEventListener('compositionstart', e => {
+      if (e.target.matches('.cmd-pf-q')) e.target.dataset.composing = '1';
+    });
+    document.addEventListener('compositionend', e => {
+      if (!e.target.matches('.cmd-pf-q')) return;
+      delete e.target.dataset.composing;
+      cmdPfFindSet(e.target);
+    });
 
     // The Markdown files a Project file or document points at: PROJECT.md's `plan:` and `see:`
     // links with the row that names them, and any relative Markdown link.
@@ -59005,7 +59014,8 @@ function studioCardHtml() {
         + `<select class="cmd-pf-scope" aria-label="Search in" onchange="cmdPfFindSet(this)">${opt('text', 'Text')}${opt('files', 'Files')}</select>`
         + `<input class="cmd-pf-q" type="search" value="${escapeHtml(cmdPfFind.q)}" autocomplete="off"`
         + ` placeholder="${files ? 'Find a linked file' : 'Find in the text'}" aria-label="${files ? 'Find a linked file' : 'Find in the text'}"`
-        + ' oninput="cmdPfFindSet(this)" onkeydown="cmdPfFindKey(event,this)">'
+        + ' oninput="if (!event.isComposing && !this.dataset.composing) cmdPfFindSet(this)"'
+        + ' onkeydown="cmdPfFindKey(event,this)">'
         + `<span class="cmd-pf-count" aria-live="polite">${count}</span>${list}</div>`;
     }
 
@@ -59020,6 +59030,7 @@ function studioCardHtml() {
     // Enter: the next hit (Shift: the one before), or the first file listed. Esc empties the bar
     // before it closes anything.
     function cmdPfFindKey(e, el) {
+      if (e.isComposing || el.dataset.composing) return;
       if (e.key === 'Escape' && el.value) {
         e.preventDefault();
         e.stopPropagation();
@@ -59062,7 +59073,8 @@ function studioCardHtml() {
 
     // Each text hit wrapped in a <mark>, the folds that hold one opened.
     function cmdPfMark(box) {
-      const q = cmdPfFind.scope === 'text' ? cmdPfFind.q.trim().toLowerCase() : '';
+      const q = cmdPfFind.scope === 'text' ? cmdPfFind.q.trim() : '';
+      const pattern = q ? new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'iu') : null;
       for (const pf of box.querySelectorAll('.cmd-pf')) {
         const hits = [];
         const body = pf.querySelector('.cmd-pf-body');
@@ -59071,10 +59083,10 @@ function studioCardHtml() {
           const nodes = [];
           while (walk.nextNode()) nodes.push(walk.currentNode);
           for (let node of nodes) {
-            let i;
-            while ((i = node.data.toLowerCase().indexOf(q)) >= 0) {
-              const hit = node.splitText(i);
-              node = hit.splitText(q.length);
+            let match;
+            while ((match = node.data.match(pattern))) {
+              const hit = node.splitText(match.index);
+              node = hit.splitText(match[0].length);
               const mark = document.createElement('mark');
               mark.className = 'cmd-pf-hit';
               hit.replaceWith(mark);
@@ -59863,6 +59875,7 @@ function studioCardHtml() {
       if (!dlg || !dlg.open || !pfdKey) return;
       cmdAskProjectFile(pfdKey, false);
       const body = dlg.querySelector('.pfd-body');
+      if (body.querySelector('.cmd-pf-q[data-composing]')) return;
       const html = cmdProjectHtml(pfdKey);
       if (html !== pfdHtml) {
         const keep = cmdPfFocusOf(body);
