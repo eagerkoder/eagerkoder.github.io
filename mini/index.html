@@ -11,7 +11,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-07 14:31 c489d8a0">
+  <meta name="app-built" content="2026-12-07 18:51 e3f93d95">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -22087,6 +22087,7 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
     const CONV_GROUP_KEY = 'herdr_conv_group';
     const CONV_REMOTE_HEADS_KEY = 'herdr_conv_remote_heads';
     const CONV_FOLD_KEY = 'herdr_conv_fold_inactive';
+    const CONV_HIDE_REMOTE_KEY = 'herdr_conv_hide_remote';
     const CONV_FOLD_OPEN_KEY = 'herdr_conv_inactive_open';
 
     function convListGroupOn() {
@@ -22097,6 +22098,8 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
     function convRemoteHeadsOn() { return compactOn(CONV_REMOTE_HEADS_KEY); }
 
     function convFoldOn() { return compactOn(CONV_FOLD_KEY); }
+
+    function convHideRemoteOn() { return compactOn(CONV_HIDE_REMOTE_KEY); }
 
     function convListToggle(key) {
       const on = key === CONV_GROUP_KEY ? convListGroupOn() : compactOn(key);
@@ -22138,8 +22141,10 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
     // first row comes, so the list's first row (a pin) stays first. With the machine sections on,
     // the machines' rooms stay under their machines, above, and only this machine's are grouped.
     // With the fold on, the rows marked inactive are drawn below the rest, under one Inactive
-    // button, grouped the same way, and only while it is open.
+    // button, grouped the same way, and only while it is open. With Hide remote on, no machine's
+    // rooms are drawn at all.
     function convListParts(local, remote) {
+      if (convHideRemoteOn()) remote = [];
       const heads = convRemoteHeadsOn();
       const machines = heads ? remote : remote.filter(p => p.length > 2);
       const rows = heads ? local : convMergeByAt(local, machines);
@@ -31593,6 +31598,8 @@ function convWebModeOf(conv) {
           kept.push(para);  // A fenced example of chrome is still something the agent said.
           continue;
         }
+        // A fold summary (`Read 1 file (ctrl+o to expand)`) is chrome, and it changes between reads.
+        if (lines.length === 1 && /\(ctrl\+\w to expand\)\s*$/.test(lines[0])) continue;
         if (lines.some(l => CONV_CLAUDE_BANNER.test(l) && l.includes('Claude Code v'))) {
           lines = lines.filter(l => !CONV_CLAUDE_BANNER.test(l));
         }
@@ -44850,11 +44857,8 @@ function nlmSourceDelete(source) {
       const back = call => `<button class="section-action conv-back" onclick="${call}"` +
         ` title="Back to the conversations you named" aria-label="Back to named conversations">` +
         `\u2190 Back</button>`;
-      const autoControl = list.autos.length
-        ? (autoOn ? back('toggleConvLandingAuto()')
-          : `<button class="section-action conv-auto-toggle" onclick="toggleConvLandingAuto()"` +
-            ` aria-pressed="false" title="Conversations this app filed on its own">` +
-            `Auto (${list.autos.length})</button>`) : '';
+      // Auto's way in is the ⋯ menu, as on the desktop; its way out is the header's arrow.
+      const autoControl = autoOn ? back('toggleConvLandingAuto()') : '';
       const archiveControl = list.archived.length
         ? (archiveOn ? back('toggleConvLandingArchive()')
           : `<button class="section-action" onclick="toggleConvLandingArchive()"` +
@@ -44952,7 +44956,7 @@ function nlmSourceDelete(source) {
       const parts = [['head', `<div class="section-header">` +
         `${archiveOn ? 'Archived conversations' : autoOn ? 'Auto conversations' : 'Conversations'}` +
         `${mode ? (archiveOn ? archiveControl : autoControl) + compactControl
-          : compactControl + autoControl + archiveControl + newControl}${convMoreHtml()}</div>`]]
+          : compactControl + archiveControl + newControl}${convMoreHtml(list.autos.length, autoOn)}</div>`]]
         // Another machine's Commanders, linked to a Project here, mixed in by convListParts:
         // under their Project or machine, or above this machine's rooms. See remote_rooms.js.
         .concat(typeof convListParts === 'function'
@@ -44972,8 +44976,8 @@ function nlmSourceDelete(source) {
       applySections();
     }
 
-    // The section's ⋯: the list's two options, the ones desktop.html keeps under its own ⋯ (see
-    // convListParts). Its open state is held here, as the launcher's Restart menu holds its own,
+    // The section's ⋯: the list's options, the ones desktop.html keeps under its own ⋯ (see
+    // deskConvListItems and convListParts). Its open state is held here, as the launcher's Restart menu holds its own,
     // so a redraw between opening and choosing does not shut it.
     let convMoreOpen = false;
 
@@ -44983,7 +44987,7 @@ function nlmSourceDelete(source) {
       for (const el of document.querySelectorAll('.conv-more[open]')) el.open = false;
     }, true);
 
-    function convMoreHtml() {
+    function convMoreHtml(autos = 0, autoOn = false) {
       if (typeof convListGroupOn !== 'function') return '';
       const item = (key, on, label, title) =>
         `<button type="button" class="launcher-restart-item" role="menuitemcheckbox"` +
@@ -44993,9 +44997,16 @@ function nlmSourceDelete(source) {
         ' ontoggle="convMoreOpen = this.open">' +
         '<summary aria-label="List options" aria-haspopup="menu" title="List options">\u22ef</summary>' +
         '<div class="launcher-restart-items" role="menu">' +
+        `<button type="button" class="launcher-restart-item conv-auto-toggle" role="menuitemcheckbox"` +
+        ` aria-checked="${autoOn}" title="Conversations this app filed on its own"` +
+        `${autos || autoOn ? '' : ' disabled'}` +
+        ` onclick="convMoreOpen = false; toggleConvLandingAuto()"><span class="conv-more-tick" aria-hidden="true">` +
+        `${autoOn ? '\u2713' : ''}</span>Auto (${autos})</button>` +
         item(CONV_GROUP_KEY, convListGroupOn(), 'Group by Project', 'An @Project separator over each Project\u2019s rooms') +
         item(CONV_REMOTE_HEADS_KEY, convRemoteHeadsOn(), 'Remote sections',
           'Each linked machine\u2019s rooms under a heading of their own') +
+        item(CONV_HIDE_REMOTE_KEY, convHideRemoteOn(), 'Hide remote',
+          'Leave the linked machines\u2019 rooms out of this list') +
         item(CONV_FOLD_KEY, convFoldOn(), 'Fold inactive',
           'Rooms with nothing running in them under one Inactive fold, below the rest') +
         '</div></details>';
