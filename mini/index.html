@@ -11,7 +11,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-08 08:11 066f87a7">
+  <meta name="app-built" content="2026-12-08 19:25 773e9858">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -17659,6 +17659,10 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
     // name -> the revision that body was at. Kept across sockets, unlike `stateRev`: it is what lets
     // a reconnect tell an edit made on top of the relay's current document from a stale one.
     const stateRelayHadRev = {};
+    // name -> [rev, body] this socket's state_get named as already held. The relay answers an
+    // unmoved document with `same` and no body, and this is the body that answer stands for. On a
+    // phone that reconnects every time it leaves a pocket, `conversations` alone is about 180 KB.
+    let stateAsked = {};
 
     // Pure. What to do with one document on the first answer after connect.
     //   'adopt'  — the relay holds it; take it whole
@@ -17911,7 +17915,20 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       stateSeeded = false;
       stateRev = {};
       stateHeld = {};
-      try { stateSocket.send(JSON.stringify({ type: 'state_get' })); }
+      // Named by revision and length: the length is a check on the pair, never the key. A relay
+      // older than `have` ignores it and sends every body, as it always did.
+      stateAsked = {};
+      const have = {};
+      for (const name in stateRelayHadRev) {
+        const body = stateRelayHad[name];
+        if (!STATE_DOCS[name] || typeof body !== 'string') continue;
+        if (!(stateRelayHadRev[name] > 0)) continue;
+        stateAsked[name] = [stateRelayHadRev[name], body];
+        have[name] = [stateRelayHadRev[name], body.length];
+      }
+      const ask = { type: 'state_get' };
+      if (Object.keys(have).length) ask.have = have;
+      try { stateSocket.send(JSON.stringify(ask)); }
       catch (e) { stateMode = 'off'; }
     }
 
@@ -18002,7 +18019,11 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       const key = STATE_DOCS[name].key;
       let had = null;
       try { had = localStorage.getItem(key); } catch (e) { /* private mode */ }
-      if (had === body) return false;
+      if (had === body) {
+        stateRelayHad[name] = body;
+        stateRelayHadRev[name] = stateRev[name] || 0;
+        return false;
+      }
       try {
         // Overwriting what the user typed is what "the same thing across browsers" costs. Losing
         // it without a copy is not part of the deal — one slot, last overwrite only, written here
@@ -18050,13 +18071,29 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
     // `state` — the answer to state_get, and the message every other browser gets when one writes.
     function stateSyncReceive(msg) {
       const docs = (msg && msg.docs) || {};
+      // Do not settle the first pull on a body we cannot reconstruct. Re-ask the whole state so
+      // auto-join cannot manufacture an index while its real document is still on the way.
+      for (const name in docs) {
+        const doc = docs[name];
+        if (!STATE_DOCS[name] || !doc || !doc.same || (doc.rev || 0) < (stateRev[name] || 0)) continue;
+        const asked = stateAsked[name];
+        if (asked && asked[0] === doc.rev) continue;
+        try { stateSocket.send(JSON.stringify({ type: 'state_get' })); }
+        catch (e) { /* the next connect asks again */ }
+        return;
+      }
       const first = !stateSeeded;
       stateSeeded = true;
       stateMode = 'live';
       for (const name in docs) {
         if (!STATE_DOCS[name]) continue;
-        const doc = docs[name] || {};
+        let doc = docs[name] || {};
         const rev = doc.rev || 0;
+        if (rev < (stateRev[name] || 0)) continue;
+        if (doc.same) {
+          const asked = stateAsked[name];
+          doc = { rev: doc.rev, body: asked[1] };
+        }
         stateRev[name] = rev;
         const body = doc.body == null ? null : doc.body;
         // Whatever this browser then decides to do with it, this is what the relay holds.
@@ -21064,8 +21101,12 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
     // 2: this page keeps a snapshot's `shells` and `retired` when a later snapshot leaves them out,
     // so the relay may send them only when they moved. 3: it asks for a room's ended arbitration
     // sessions with `arb_past` and needs an ended Commander's parent alone. The relay still accepts
-    // 1 and sends such a page every part and every ended session every time.
-    const WEB_PROTOCOL = 3;
+    // 1 and sends such a page every part and every ended session every time. 4: it keeps a copy of
+    // the last whole `agents` list, and takes `{type: 'agents', same: true}` as that list again.
+    const WEB_PROTOCOL = 4;
+    // The last whole `agents` list this socket was sent, untouched by anything that edits `agents`
+    // afterwards, so a `same` snapshot hands every hook exactly what a repeated one would have.
+    let snapshotHeld = null;
     // Set once the relay says this page is too old for it, and never cleared: the answer to it is a
     // reload, which starts the page over.
     let wsOutdated = false;
@@ -21208,6 +21249,7 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       // take half of what it sends. Bumped with WEB_PROTOCOL in relay/herdr_relay.py.
       const wsUrl = url + (url.includes('?') ? '&' : '?') + 'proto=' + WEB_PROTOCOL;
       snapshotFirst = true;
+      snapshotHeld = null;
       ws = new WebSocket(wsUrl, token ? tokenSubprotocols(token) : undefined);
       const socket = ws;
       // Central wire accounting. Every caller goes through this socket, so instrumenting it here
@@ -21701,7 +21743,12 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       else if (msg.type === 'command_result' && msg.command === 'reattach_agent') {
         showToast(msg.ok ? 'Agent reattached.' : (msg.error || 'Could not reattach agent.'));
       }
+      else if (msg.type === 'agents' && msg.same && !snapshotHeld) {
+        // Never sent before a whole one; nothing to repeat if it were.
+      }
       else if (msg.type === 'agents') {
+        if (msg.same) msg.agents = structuredClone(snapshotHeld);
+        else snapshotHeld = structuredClone(msg.agents);
         // Before the timeline: a message held back by a menu belongs in the pane the moment the
         // pane can take it, and the rest of this branch is bookkeeping.
         if (typeof sendHeldAfterMenu === 'function') sendHeldAfterMenu(msg.agents);
@@ -41525,10 +41572,18 @@ function nlmSourceDelete(source) {
 
     // Does this agent's pane hold a turn past what this bucket has been answered through? `turn`
     // is the relay's own row id, from its own writes, so the two are comparable — and a relay too
-    // old to send it says nothing here, leaving the cadence to do the work.
+    // old to send it says nothing here, leaving the cadence to do the work. Returns that turn, or 0.
+    //
+    // Chased once per value. A turn the record never returns to this query (a pruned row, or an
+    // older relay naming a row it filed under the agent before this one in a recycled pane) would
+    // otherwise re-arm the ask on every answer: the answer redraws the thread, the redraw asks
+    // again, and the page and the relay ping-pong at network speed for as long as it is open. The
+    // cadence still asks again after that.
     function convLiveNewer(aid, bucket) {
-      if (typeof agents === 'undefined' || !Array.isArray(agents)) return false;
-      return agents.some(a => a.aid === aid && Number(a.turn) > (bucket.syncedTo || 0));
+      if (typeof agents === 'undefined' || !Array.isArray(agents)) return 0;
+      let top = 0;
+      for (const a of agents) if (a.aid === aid && Number(a.turn) > top) top = Number(a.turn);
+      return top > (bucket.syncedTo || 0) && top !== bucket.chased ? top : 0;
     }
 
     // One query for the whole roster. Sent only when the answer on hand cannot serve: a member with
@@ -41568,6 +41623,7 @@ function nlmSourceDelete(source) {
       // queries, so the only id every member is proven current through is the lowest of them. A
       // member with no bucket has been answered through nothing, and the query goes out whole.
       let syncedTo = Infinity;
+      const chased = [];
       for (const aid of aids) {
         const bucket = convLiveCache.get(aid);
         if (!bucket) { syncedTo = 0; needsFetch = true; continue; }
@@ -41578,9 +41634,11 @@ function nlmSourceDelete(source) {
         // whose pane painted nothing yet is held back by the relay for up to HERDR_LATE_TURN_MS
         // and lands with no status change behind it — the invalidate convReadTurnEnd sent when the
         // turn ended fetched a record that had not been written yet, and nothing said so.
-        if (convLiveNewer(aid, bucket)) needsFetch = true;
+        const newer = convLiveNewer(aid, bucket);
+        if (newer) { needsFetch = true; chased.push([bucket, newer]); }
       }
       if (!needsFetch) return;
+      for (const [bucket, newer] of chased) bucket.chased = newer;
 
       for (const aid of aids) convLiveBucket(aid).lastFetch = now;
 
