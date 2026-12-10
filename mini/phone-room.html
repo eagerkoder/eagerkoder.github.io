@@ -11,7 +11,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-09 20:30 439393f3">
+  <meta name="app-built" content="2026-12-09 22:54 55701a35">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -14094,7 +14094,10 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
 .planner .acct .who { display: flex; flex-direction: column; min-width: 0; }
 .planner .acct .who b { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; overflow-wrap: anywhere; }
 .planner .acct .who .email { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.planner .acct .acct-switch { font-weight: 400; padding: 2px 8px; min-height: 28px; margin-left: auto; }
+/* The account's own controls, its auto-switch toggle then its Switch, hang at the row's right. */
+.planner .acct .acct-acts { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+.planner .acct .acct-acts:empty { display: none; }
+.planner .acct .acct-switch { font-weight: 400; padding: 2px 8px; min-height: 28px; }
 .planner .live { font-size: 10px; padding: 0 5px; border-radius: 4px; background: var(--accent); color: var(--panel); }
 /* The 5h and 7d windows each in a card of their own, so the two read apart. */
 .planner .meter { font-size: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; }
@@ -14285,7 +14288,7 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
   .planner button, .planner select, .planner input[type=number], .planner input[type=time] { min-height: 44px; }
   .planner .acct { grid-template-columns: minmax(0, 1fr); }
   .planner .acct .who { gap: 4px; }
-  .planner .acct .acct-switch { min-height: 44px; }
+  .planner .acct :is(.acct-switch, .acct-auto) { min-height: 44px; }
   /* One column: the notes share a line, each kept whole. Beside the cards, the 112px name column
      wraps them instead, so none runs over a card or its credit rows. */
   .planner .acct .extra > span { white-space: nowrap; }
@@ -61537,8 +61540,9 @@ function pvAccounts(doc, plan, room, now, colors) {
       : r.room < 0 ? `<span class="lost">${pvSessions(-r.room)} unused by ${pvWhen(r.deadline, now).replaceAll(' ', '\u00a0')}</span>${left}`
       : `<span class="${r.room < pvWarnSessions(doc) ? 'thin' : ''}">room ${pvSessions(r.room)}</span>${left}${a.credits.length ? '' : '<span>no resets</span>'}`;
     return `<div class="acct ${a.ok ? '' : 'off'}">`
-      + `<div class="who"><b><span class="dot" style="background:${colors[a.id]}"></span>${pvEsc(a.name)}${a.active ? '<span class="live">live</span>'
-        : pvSwitchButton(doc, a.id, 'runacct', 'acct-switch detail', '', 'Switch')}</b>`
+      + `<div class="who"><b><span class="dot" style="background:${colors[a.id]}"></span>${pvEsc(a.name)}${a.active ? '<span class="live">live</span>' : ''}`
+      + '<span class="acct-acts detail">' + pvAutoAccount(doc.provider, a)
+      + (a.active ? '' : pvSwitchButton(doc, a.id, 'runacct', 'acct-switch', '', 'Switch')) + '</span></b>'
       + `<span class="email" title="${pvEsc(a.email)}">${pvEsc(a.email)}</span>`
       + `<span class="extra">${a.ok ? extra : 'no usage data'}</span></div>`
       + '<div class="use">' + pvMeter('5h', a.five, now) + pvMeter('7d', a.week, now) + (a.month ? pvMeter('month', a.month, now) : '')
@@ -61852,7 +61856,7 @@ const PV_HTTP = {
     const a = await r.json().catch(() => ({}));
     return {ok: !!a.ok, error: a.error || `the relay answered ${r.status}`};
   },
-  // Auto switch: read with no argument, set with {provider, on, opts, zone}.
+  // Auto switch: read with no argument, set with {provider, on, opts, zone, skip?}.
   async auto(set) {
     const q = new URLSearchParams(location.search);
     if (set) for (const [k, v] of Object.entries(set)) q.set(k, typeof v === 'string' ? v : JSON.stringify(v));
@@ -61926,6 +61930,18 @@ function pvAutoSwitch(provider) {
   return `<label class="switch auto-switch" title="${pvEsc(PV_AUTO_TITLE)}"><input type="checkbox" role="switch" data-auto="${provider}"${a.on ? ' checked' : ''}>Auto switch${PV.auto.dry_run ? ' (dry run)' : ''}</label>`;
 }
 
+// Per account, beside its Switch: may auto switch move to it. Off means the relay's pick never
+// lands on it (`skip`), whatever room it has; a press still switches to it by hand.
+function pvAutoAccount(provider, a) {
+  const auto = PV.auto?.[provider];
+  // Only an account number can be kept off; the relay refuses anything else.
+  if (!auto || !PV_CMD[provider].switch(1) || !Number.isInteger(a.id)) return '';
+  const on = !(auto.skip || []).includes(a.id);
+  const say = `Auto switch may use ${a.name}`;
+  return `<label class="switch acct-auto" title="${pvEsc(on ? `${say}. Turn off to keep auto switch away from it.` : `Auto switch never moves to ${a.name}`)}">`
+    + `<input type="checkbox" role="switch" aria-label="${pvEsc(say)}" data-auto-acct="${pvEsc(`${provider}:${a.id}`)}"${on ? ' checked' : ''}></label>`;
+}
+
 async function pvAutoRead() {
   if (!PV.io.auto || !PV.io.reachable()) return;
   try {
@@ -61934,12 +61950,14 @@ async function pvAutoRead() {
   } catch (e) { /* a relay without auto switch: no toggle */ }
 }
 
-async function pvAutoSet(provider, on) {
+async function pvAutoSet(provider, on, skip) {
   const status = pv$('runMsg');
   try {
-    const a = await PV.io.auto({provider, on, opts: PV.opts[provider] || {}, zone: pvZone()});
+    const a = await PV.io.auto({provider, on, opts: PV.opts[provider] || {}, zone: pvZone(), ...(skip ? {skip} : {})});
     if (a.ok) PV.auto = a.auto;
-    status.textContent = a.ok ? `Auto switch ${on ? 'on' : 'off'} for ${PV_CMD[provider].name}` : `Auto switch: ${a.error}`;
+    status.textContent = !a.ok ? `Auto switch: ${a.error}`
+      : skip ? `Auto switch for ${PV_CMD[provider].name} skips ${skip.length ? skip.map(n => '#' + n).join(', ') : 'no account'}`
+      : `Auto switch ${on ? 'on' : 'off'} for ${PV_CMD[provider].name}`;
   } catch (e) {
     status.textContent = `Auto switch: ${e.message}`;
   }
@@ -62134,6 +62152,13 @@ function pvMount(root, io = PV_HTTP) {
   pv$('refresh').addEventListener('click', pvFetch);
   pv$('out').addEventListener('change', e => {
     if (e.target.dataset.auto) { pvAutoSet(e.target.dataset.auto, e.target.checked); return; }
+    if (e.target.dataset.autoAcct) {
+      const [p, id] = e.target.dataset.autoAcct.split(':'), n = Number(id), a = PV.auto?.[p];
+      if (!a || !Number.isInteger(n)) return;
+      const skip = (a.skip || []).filter(x => x !== n).concat(e.target.checked ? [] : [n]);
+      pvAutoSet(p, a.on, skip);
+      return;
+    }
     const sort = e.target.dataset.sort;
     if (sort in PV.sorts) {
       PV.sorts[sort] = e.target.checked;
@@ -62224,7 +62249,7 @@ function pvMount(root, io = PV_HTTP) {
         const a = await plannerAsk({type: 'planner_run', provider, account});
         return {ok: !!a.ok, error: a.error || 'the relay refused it'};
       },
-      // Auto switch: read with no argument, set with {provider, on, opts, zone}. A set offline fails
+      // Auto switch: read with no argument, set with {provider, on, opts, zone, skip?}. A set offline fails
       // rather than turning automation on minutes later.
       auto: async set => {
         if (set && (!ws || ws.readyState !== 1)) throw new Error('not connected to the relay');
