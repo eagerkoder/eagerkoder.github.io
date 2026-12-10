@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#1a1d22">
   <!-- Stamped by scripts/build.py, exactly as index.html's are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-09 10:28 5d9fd188">
+  <meta name="app-built" content="2026-12-09 20:30 439393f3">
   <script>
     // A storage namespace for this page, from `?ns=<name>`: another machine's room opened here
     // through this relay (`remote_rooms.js`) is this same app at this same origin, talking to that
@@ -48735,6 +48735,12 @@ function pvMount(root, io = PV_HTTP) {
         cursor: pointer; white-space: nowrap; }
       .pv-mi:hover, .pv-mi:focus-visible { background: var(--pv-hover); outline: 0; }
       .pv-mi:focus-visible { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blue) 70%, transparent); }
+      /* Armed (Restart preview tunnel): the pages' drain, above this menu's own hover. */
+      .pv-menu .pv-mi.arm-btn[data-armed="1"] { color: var(--term-bg, var(--bg));
+        background: linear-gradient(to right, var(--orange) 50%, var(--term-border, var(--border)) 50%) right / 200% 100%;
+        animation: arm-drain 2.5s linear forwards; }
+      @media (prefers-reduced-motion: reduce) {
+        .pv-menu .pv-mi.arm-btn[data-armed="1"] { background: var(--orange); animation: none; } }
       .pv-mi-note { padding: 6px 10px 6px 26px; color: var(--pv-2); font-size: 12px; font-style: italic; }
       .pv-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--green);
         box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 20%, transparent); }
@@ -48926,6 +48932,13 @@ function pvMount(root, io = PV_HTTP) {
       menu.addEventListener('click', e => {
         const item = e.target.closest('.pv-mi');
         if (!item) return;
+        // A machine's preview tunnel: armed, so the list stays open for the second press.
+        if (item.dataset.tunnel !== undefined) {
+          const machine = item.dataset.tunnel;
+          armButton(item, '', () => { menu.hidePopover(); previewTunnelAct('restart', machine); },
+            'pv-tunnel:' + machine);
+          return;
+        }
         // Show or hide other ports keeps the menu open, on the list it now holds.
         if (item.dataset.v !== 'others') menu.hidePopover();
         previewChoose(item.dataset.v);
@@ -49119,6 +49132,7 @@ function pvMount(root, io = PV_HTTP) {
       scan: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
       other: '<path d="M4 9h16M4 15h16M10 3 8 21M16 3l-2 18"/>',
       others: '<path d="M3 6h18M3 12h18M3 18h12"/>',
+      tunnel: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
       local: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
     };
 
@@ -49154,6 +49168,13 @@ function pvMount(root, io = PV_HTTP) {
       const item = (v, label, k) => `<button type="button" role="menuitem" class="pv-mi pv-act"`
         + ` data-v="${escapeHtml(v)}">${icon(k)}<span>${escapeHtml(label)}</span></button>`;
       const port = (m, p) => previewAppItem(m, p, open);
+      // Kept armed across a repaint (a list answered under the open menu), as the launcher's are.
+      const tunnelItem = machine => {
+        const armed = typeof armButtonArmed === 'function' && armButtonArmed('pv-tunnel:' + machine);
+        return `<button type="button" role="menuitem" class="pv-mi pv-act arm-btn"${armed ? ' data-armed="1"' : ''}`
+          + ` data-tunnel="${escapeHtml(machine)}" data-arm-key="${escapeHtml('pv-tunnel:' + machine)}" title="Press twice: a new preview tunnel on a new address;`
+          + ` open previews on this machine reload through it">${icon('tunnel')}<span>Restart preview tunnel</span></button>`;
+      };
       const group = (label, body, count) => `<div class="pv-mgroup" role="group" aria-label="${escapeHtml(label)}"`
         + ` data-label="${escapeHtml(label)}"><div class="pv-mhead" aria-hidden="true">`
         + `<span>${escapeHtml(label)}</span>${count ? `<span class="pv-mhead-n${count.down ? ' pv-some-down' : ''}">`
@@ -49173,6 +49194,7 @@ function pvMount(root, io = PV_HTTP) {
         else if (!reg.length) body += '<div class="pv-mi-note">No registered apps yet</div>';
         body += reg.map(p => port(m, p)).join('');
         if (!m.error) body += item(JSON.stringify(['register', m.machine || '']), 'Register or remove apps\u2026', 'register');
+        if (!m.error && !m.fixed) body += tunnelItem(m.machine || '');
         const up = reg.filter(p => p.up !== false).length;
         html += group(name, body, reg.length ? {text: `${up}/${reg.length} up`, down: up < reg.length} : null);
         if (found.length) html += group(name + ' \u2014 found serving a page', found.map(p => port(m, p)).join(''));
@@ -49471,15 +49493,17 @@ function pvMount(root, io = PV_HTTP) {
       return previewOffered() && !previewTunnel.fixed;
     }
 
-    function previewTunnelAct(action) {
+    // `machine` is a linked machine's name, whose own relay runs its own tunnel; '' is this one.
+    function previewTunnelAct(action, machine = '') {
       const words = {start: 'Starting', stop: 'Stopping', restart: 'Restarting'}[action];
-      const sent = previewAsk({type: 'preview_tunnel', action}, msg => {
+      const whose = machine ? machine + "'s preview tunnel" : 'the preview tunnel';
+      const sent = previewAsk({type: 'preview_tunnel', action, machine}, msg => {
         if (msg.error) { showToast('Preview tunnel: ' + msg.error, 'error'); return; }
-        showToast(msg.running ? 'Preview tunnel is up' : 'Preview tunnel stopped');
-        // A new address: every open frame's link points at the old one.
-        if (action !== 'stop') previewTabs.forEach(previewLoad);
+        showToast(msg.running ? `${machine ? machine + "'s p" : 'P'}review tunnel is up` : 'Preview tunnel stopped');
+        // A new address: every open frame on that machine links to the old one.
+        if (action !== 'stop') previewTabs.filter(t => (t.machine || '') === machine).forEach(previewLoad);
       });
-      if (sent) showToast(`${words} the preview tunnel…`);
+      if (sent) showToast(`${words} ${whose}…`);
     }
 
     // By name: the launcher's menu calls `${run}()`.
