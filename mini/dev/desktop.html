@@ -37,7 +37,7 @@
   <meta name="theme-color" content="#1a1d22">
   <!-- Stamped by scripts/build.py, exactly as index.html's are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-15 00:46 f9c380db">
+  <meta name="app-built" content="2026-12-15 01:27 e633032b">
   <script>
     // A storage namespace for this page, from `?ns=<name>`: another machine's room opened here
     // through this relay (`remote_rooms.js`) is this same app at this same origin, talking to that
@@ -10653,7 +10653,7 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
           <label class="toggle-option"><input type="checkbox" id="textDialOn" onchange="textDialSetHidden(!this.checked)"> Text dial</label>
           <div class="hint">A round button over every screen for the General: its ring is the General's
             state and a press is its room in a panel. Drag it anywhere. Alt+G opens it. The text dial
-            sizes conversation text: press and drag up or down; hold still to move it.</div>
+            sizes conversation text: press and drag up or down. To move it, hold, let go, then drag.</div>
         </div>
 
         <div class="setting-group">
@@ -46258,8 +46258,9 @@ convApplyTint();
 // value. Release keeps it. The value and its storage key are the ones the phone's A−/A+ and the
 // desktop's Text size menu already write, so all three agree.
 //
-// Press and hold without moving picks the button up instead, to drag it somewhere else; its place
-// is kept per device as the other bubbles' are. A tap peeks at the value. The mouse wheel over it
+// A drag is the dial however long the finger rests first. To move the button, hold still until
+// its ring turns orange and let go; the next drag moves it, and a tap cancels. Its place is kept
+// per device as the other bubbles' are. A tap peeks at the value. The mouse wheel over it
 // and the arrow keys step it. On the desktop a right-click offers Reset and Hide; Settings has the
 // switch on both pages. On the phone it shows only while a thread is on screen.
 //
@@ -46270,7 +46271,7 @@ convApplyTint();
     const TEXT_DIAL_FONT_KEY = 'herdr_conv_font_size';
     const TEXT_DIAL_MIN = 6, TEXT_DIAL_MAX = 24;
     const TEXT_DIAL_STEP_PX = 14;   // finger travel per 1px of text: a full 6–24 sweep is ~250px
-    const TEXT_DIAL_HOLD_MS = 450;  // a still press this long moves the button instead
+    const TEXT_DIAL_HOLD_MS = 600;  // a still press this long, then let go, arms a move
 
     function textDialPrefs() {
       try {
@@ -46347,7 +46348,9 @@ convApplyTint();
         touch-action: none; user-select: none; -webkit-user-select: none; }
       .text-dial-btn small { font-size: 11px; }
       .text-dial.dial .text-dial-btn { border-color: var(--blue); opacity: 1; }
-      .text-dial.moving .text-dial-btn { cursor: grabbing; transform: scale(1.12); border-color: var(--orange); }
+      .text-dial.holding .text-dial-btn, .text-dial.moving .text-dial-btn { border-color: var(--orange); }
+      .text-dial.moving .text-dial-btn { cursor: grab; transform: scale(1.12); }
+      .text-dial.holding .text-dial-wheel, .text-dial.moving .text-dial-wheel { opacity: 0; }
       .text-dial-btn:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
       .text-dial-wheel { position: absolute; top: 50%; width: 64px; height: 150px; margin-top: -75px;
         border-radius: 32px; background: var(--surface); border: 1px solid var(--border);
@@ -46380,7 +46383,7 @@ convApplyTint();
       el.className = 'text-dial';
       el.innerHTML = '<div class="text-dial-btn" id="textDialBtn" role="slider" tabindex="0"'
         + ` aria-label="Conversation text size" aria-valuemin="${TEXT_DIAL_MIN}" aria-valuemax="${TEXT_DIAL_MAX}"`
-        + ' title="Drag up or down for conversation text size · hold to move">A<small>a</small></div>'
+        + ' title="Drag up or down for conversation text size · hold, let go, then drag to move">A<small>a</small></div>'
         + '<div class="text-dial-wheel" id="textDialWheel" aria-hidden="true"></div>';
       document.body.appendChild(el);
       textDialBind(el);
@@ -46421,20 +46424,36 @@ convApplyTint();
       wheel.classList.toggle('left', !right);
     }
 
-    // One pointer, three outcomes decided by what it does first: moved past the slop before the
-    // hold is the dial; held still is the move; neither is a tap.
+    // A drag is always the dial, however long the finger rested first: a thumb on glass rests
+    // before it moves, and a hold that turned the drag into something else was the first thing
+    // tried on a phone. The wheel shows the moment the button is pressed, so the press reads as
+    // the dial being on. Moving the button is its own two-step gesture: hold still until the
+    // ring turns orange and let go, then the next drag moves it.
+    let textDialMoveArmed = false;
+    function textDialArmMove(on) {
+      textDialMoveArmed = !!on;
+      const el = document.getElementById('textDial');
+      if (el) el.classList.toggle('moving', textDialMoveArmed);
+    }
+
     function textDialBind(el) {
       const btn = el.querySelector('#textDialBtn');
       let from = null, hold = 0;
+      // iOS can still hand a vertical swipe to the thread behind a fixed button; the dial owns it.
+      btn.addEventListener('touchmove', e => e.preventDefault(), {passive: false});
       btn.addEventListener('pointerdown', e => {
         if (e.button !== 0) return;
         const r = el.getBoundingClientRect();
-        from = {x: e.clientX, y: e.clientY, left: r.left, top: r.top, v: textDialGet(), mode: null};
+        from = {x: e.clientX, y: e.clientY, left: r.left, top: r.top, v: textDialGet(),
+          mode: textDialMoveArmed ? 'move' : null, held: false};
         btn.setPointerCapture(e.pointerId);
+        if (from.mode) return;
+        textDialSide(el);
+        el.classList.add('dial');
         hold = setTimeout(() => {
           if (!from || from.mode) return;
-          from.mode = 'move';
-          el.classList.add('moving');
+          from.held = true;
+          el.classList.add('holding');
           if (navigator.vibrate) navigator.vibrate(10);
         }, TEXT_DIAL_HOLD_MS);
       });
@@ -46445,8 +46464,7 @@ convApplyTint();
           if (Math.abs(dx) + Math.abs(dy) < RECENT_FLOAT_SLOP) return;
           clearTimeout(hold);
           from.mode = 'dial';
-          textDialSide(el);
-          el.classList.add('dial');
+          el.classList.remove('holding');
         }
         if (from.mode === 'dial') {
           textDialSet(from.v + (dx - dy) / TEXT_DIAL_STEP_PX);
@@ -46461,11 +46479,16 @@ convApplyTint();
       });
       const end = e => {
         clearTimeout(hold);
-        const tap = from && !from.mode && e.type === 'pointerup';
+        const was = from;
         from = null;
-        el.classList.remove('dial', 'moving');
+        el.classList.remove('dial', 'holding');
         try { btn.releasePointerCapture(e.pointerId); } catch (err) { /* already released */ }
-        if (tap) textDialPeek();
+        if (!was || e.type !== 'pointerup') { textDialArmMove(false); return; }
+        if (was.mode === 'move') { textDialArmMove(false); return; }   // one move per arming
+        if (was.mode) return;                                           // a dial drag
+        if (was.held) { textDialArmMove(true); return; }                // held and let go: arm the move
+        if (textDialMoveArmed) { textDialArmMove(false); return; }      // a tap disarms
+        textDialPeek();
       };
       btn.addEventListener('pointerup', end);
       btn.addEventListener('pointercancel', end);
