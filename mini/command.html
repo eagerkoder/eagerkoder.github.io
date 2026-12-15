@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#1a1d22">
   <!-- Stamped by scripts/build.py, exactly as index.html's are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-09 22:54 55701a35">
+  <meta name="app-built" content="2026-12-15 00:24 5c0cd95e">
   <script>
     // A storage namespace for this page, from `?ns=<name>`: another machine's room opened here
     // through this relay (`remote_rooms.js`) is this same app at this same origin, talking to that
@@ -10619,8 +10619,10 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
         <div class="setting-group">
           <label class="toggle-option"><input type="checkbox" id="genBubbleOn" onchange="genBubbleSetHidden(!this.checked)"> General bubble</label>
           <label class="toggle-option"><input type="checkbox" id="pvBubbleOn" onchange="pvBubbleSetHidden(!this.checked)"> Preview bubble</label>
+          <label class="toggle-option"><input type="checkbox" id="textDialOn" onchange="textDialSetHidden(!this.checked)"> Text dial</label>
           <div class="hint">A round button over every screen for the General: its ring is the General's
-            state and a press is its room in a panel. Drag it anywhere. Alt+G opens it.</div>
+            state and a press is its room in a panel. Drag it anywhere. Alt+G opens it. The text dial
+            sizes conversation text: press and drag up or down; hold still to move it.</div>
         </div>
 
         <div class="setting-group">
@@ -46212,6 +46214,289 @@ convApplyTint();
       if (window.self !== window.top) window.addEventListener('keydown', genBubbleFrameKeys);
       else if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', genBubbleMount);
       else genBubbleMount();
+    }
+
+  </script>
+  <script>
+// --- The text dial ------------------------------------------------------------------------------
+//
+// One round "Aa" button over the page that sizes the conversation bubbles' text (`--conv-font`)
+// in a single gesture, leaving the composer (`--input-font` / `--composer-font`) and everything
+// else alone. Press and drag: up or right is larger, down or left smaller, one pixel of text per
+// TEXT_DIAL_STEP_PX of travel, the bubbles reflowing live under a picker wheel that shows the
+// value. Release keeps it. The value and its storage key are the ones the phone's A−/A+ and the
+// desktop's Text size menu already write, so all three agree.
+//
+// Press and hold without moving picks the button up instead, to drag it somewhere else; its place
+// is kept per device as the other bubbles' are. A tap peeks at the value. The mouse wheel over it
+// and the arrow keys step it. On the desktop a right-click offers Reset and Hide; Settings has the
+// switch on both pages. On the phone it shows only while a thread is on screen.
+//
+// A framed page (the General's panel, a remote room) draws no dial, but follows a change made in
+// the page around it through the `storage` event.
+
+    const TEXT_DIAL_KEY = 'herdr_text_dial';
+    const TEXT_DIAL_FONT_KEY = 'herdr_conv_font_size';
+    const TEXT_DIAL_MIN = 6, TEXT_DIAL_MAX = 24;
+    const TEXT_DIAL_STEP_PX = 14;   // finger travel per 1px of text: a full 6–24 sweep is ~250px
+    const TEXT_DIAL_HOLD_MS = 450;  // a still press this long moves the button instead
+
+    function textDialPrefs() {
+      try {
+        const v = JSON.parse(localStorage.getItem(TEXT_DIAL_KEY) || 'null');
+        if (v && typeof v === 'object') return v;
+      } catch (e) { /* fall through to the defaults */ }
+      return {};
+    }
+
+    function textDialSave(patch) {
+      try { localStorage.setItem(TEXT_DIAL_KEY, JSON.stringify(Object.assign(textDialPrefs(), patch))); }
+      catch (e) { /* private mode: this session only */ }
+    }
+
+    function textDialDesk() { return typeof deskRenderAll === 'function'; }
+
+    // The desktop's Conversation row, so its default (7) and its menu stay the authority there;
+    // the phone's own setter and default (9) everywhere else.
+    function textDialRow() {
+      return typeof DESK_TEXT !== 'undefined' ? DESK_TEXT.find(r => r.key === TEXT_DIAL_FONT_KEY) : null;
+    }
+
+    function textDialGet() {
+      const row = textDialRow();
+      if (row && typeof deskTextSize === 'function') return deskTextSize(row);
+      if (typeof currentConvFont === 'function') return currentConvFont();
+      return 9;
+    }
+
+    function textDialSet(px) {
+      const v = Math.min(TEXT_DIAL_MAX, Math.max(TEXT_DIAL_MIN, Math.round(px)));
+      if (v === textDialGet()) return v;
+      const row = textDialRow();
+      if (row && typeof deskSetTextSize === 'function') {
+        deskSetTextSize(row, v, true);
+        const menu = document.getElementById('deskTextMenu');
+        if (menu && !menu.hidden && typeof deskDrawTextMenu === 'function') deskDrawTextMenu();
+      } else if (typeof setConvFont === 'function') {
+        setConvFont(v);
+      }
+      textDialAria();
+      return v;
+    }
+
+    function textDialReset() {
+      document.documentElement.style.removeProperty('--conv-font');
+      try { localStorage.removeItem(TEXT_DIAL_FONT_KEY); } catch (e) { /* nothing stored anyway */ }
+      if (!textDialRow() && typeof setConvFont === 'function') setConvFont(textDialGet());
+      textDialAria();
+      textDialPeek();
+    }
+
+    // Right edge, above the preview bubble's default (fy 0.48).
+    function textDialPos() {
+      const v = textDialPrefs();
+      return typeof v.fx === 'number' && typeof v.fy === 'number' ? v : {fx: 1, fy: 0.36};
+    }
+
+    function textDialShown() {
+      if (textDialPrefs().hidden) return false;
+      if (textDialDesk()) return true;
+      const view = document.getElementById('convView');
+      return !!view && view.style.display !== 'none' && getComputedStyle(view).display !== 'none';
+    }
+
+    const TEXT_DIAL_CSS = `
+      .text-dial { position: fixed; z-index: 91; display: none; }
+      .text-dial.on { display: block; }
+      .text-dial-btn { width: 44px; height: 44px; border-radius: 50%; box-sizing: border-box;
+        border: 2px solid var(--border); background: var(--surface); color: var(--text);
+        cursor: ns-resize; opacity: .9; box-shadow: 0 2px 10px rgba(0,0,0,.35);
+        display: flex; align-items: center; justify-content: center; padding: 0;
+        font: 600 15px/1 -apple-system, system-ui, sans-serif; letter-spacing: -0.02em;
+        touch-action: none; user-select: none; -webkit-user-select: none; }
+      .text-dial-btn small { font-size: 11px; }
+      .text-dial.dial .text-dial-btn { border-color: var(--blue); opacity: 1; }
+      .text-dial.moving .text-dial-btn { cursor: grabbing; transform: scale(1.12); border-color: var(--orange); }
+      .text-dial-btn:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+      .text-dial-wheel { position: absolute; top: 50%; width: 64px; height: 150px; margin-top: -75px;
+        border-radius: 32px; background: var(--surface); border: 1px solid var(--border);
+        box-shadow: 0 6px 24px rgba(0,0,0,.4); overflow: hidden; pointer-events: none;
+        opacity: 0; transition: opacity .15s; display: flex; flex-direction: column;
+        align-items: center; justify-content: center; }
+      .text-dial-wheel.right { left: 54px; }
+      .text-dial-wheel.left { right: 54px; }
+      .text-dial.dial .text-dial-wheel, .text-dial.peek .text-dial-wheel { opacity: 1; }
+      .text-dial-wheel span { height: 26px; line-height: 26px; font-variant-numeric: tabular-nums;
+        color: var(--muted); font-size: 12px; }
+      .text-dial-wheel span.n1 { opacity: .7; font-size: 13px; }
+      .text-dial-wheel span.n2 { opacity: .35; }
+      .text-dial-wheel span.cur { color: var(--text); font-size: 20px; font-weight: 700;
+        height: 34px; line-height: 34px; width: 100%; text-align: center;
+        border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+      .text-dial-wheel::before, .text-dial-wheel::after { content: ''; position: absolute; left: 0; right: 0;
+        height: 40px; pointer-events: none; }
+      .text-dial-wheel::before { top: 0; background: linear-gradient(var(--surface), transparent); }
+      .text-dial-wheel::after { bottom: 0; background: linear-gradient(transparent, var(--surface)); }
+    `;
+
+    function textDialMount() {
+      if (document.getElementById('textDial') || window.self !== window.top) return;
+      const style = document.createElement('style');
+      style.textContent = TEXT_DIAL_CSS;
+      document.head.appendChild(style);
+      const el = document.createElement('div');
+      el.id = 'textDial';
+      el.className = 'text-dial';
+      el.innerHTML = '<div class="text-dial-btn" id="textDialBtn" role="slider" tabindex="0"'
+        + ` aria-label="Conversation text size" aria-valuemin="${TEXT_DIAL_MIN}" aria-valuemax="${TEXT_DIAL_MAX}"`
+        + ' title="Drag up or down for conversation text size · hold to move">A<small>a</small></div>'
+        + '<div class="text-dial-wheel" id="textDialWheel" aria-hidden="true"></div>';
+      document.body.appendChild(el);
+      textDialBind(el);
+      window.addEventListener('resize', () => textDialPlace(el));
+      textDialDraw();
+    }
+
+    function textDialAria() {
+      const btn = document.getElementById('textDialBtn');
+      if (!btn) return;
+      const v = textDialGet();
+      btn.setAttribute('aria-valuenow', String(v));
+      btn.setAttribute('aria-valuetext', v + ' pixels');
+      const wheel = document.getElementById('textDialWheel');
+      if (!wheel) return;
+      wheel.innerHTML = [2, 1, 0, -1, -2].map(d => {
+        const n = v + d, cls = d === 0 ? 'cur' : 'n' + Math.abs(d);
+        return `<span class="${cls}">${n >= TEXT_DIAL_MIN && n <= TEXT_DIAL_MAX ? n : ''}</span>`;
+      }).join('');
+    }
+
+    let textDialPeekTimer = 0;
+    function textDialPeek() {
+      const el = document.getElementById('textDial');
+      if (!el) return;
+      textDialSide(el);
+      el.classList.add('peek');
+      clearTimeout(textDialPeekTimer);
+      textDialPeekTimer = setTimeout(() => el.classList.remove('peek'), 1200);
+    }
+
+    // The wheel opens toward the middle of the screen, so it is never under the screen's edge.
+    function textDialSide(el) {
+      const wheel = document.getElementById('textDialWheel');
+      const r = el.getBoundingClientRect();
+      const right = r.left + r.width / 2 < window.innerWidth / 2;
+      wheel.classList.toggle('right', right);
+      wheel.classList.toggle('left', !right);
+    }
+
+    // One pointer, three outcomes decided by what it does first: moved past the slop before the
+    // hold is the dial; held still is the move; neither is a tap.
+    function textDialBind(el) {
+      const btn = el.querySelector('#textDialBtn');
+      let from = null, hold = 0;
+      btn.addEventListener('pointerdown', e => {
+        if (e.button !== 0) return;
+        const r = el.getBoundingClientRect();
+        from = {x: e.clientX, y: e.clientY, left: r.left, top: r.top, v: textDialGet(), mode: null};
+        btn.setPointerCapture(e.pointerId);
+        hold = setTimeout(() => {
+          if (!from || from.mode) return;
+          from.mode = 'move';
+          el.classList.add('moving');
+          if (navigator.vibrate) navigator.vibrate(10);
+        }, TEXT_DIAL_HOLD_MS);
+      });
+      btn.addEventListener('pointermove', e => {
+        if (!from) return;
+        const dx = e.clientX - from.x, dy = e.clientY - from.y;
+        if (!from.mode) {
+          if (Math.abs(dx) + Math.abs(dy) < RECENT_FLOAT_SLOP) return;
+          clearTimeout(hold);
+          from.mode = 'dial';
+          textDialSide(el);
+          el.classList.add('dial');
+        }
+        if (from.mode === 'dial') {
+          textDialSet(from.v + (dx - dy) / TEXT_DIAL_STEP_PX);
+          return;
+        }
+        const room = recentFloatRoom();
+        const max = {x: Math.max(1, room.w - el.offsetWidth), y: Math.max(1, room.h - el.offsetHeight)};
+        const x = Math.min(max.x, Math.max(0, from.left - RECENT_FLOAT_INSET + dx));
+        const y = Math.min(max.y, Math.max(0, from.top - RECENT_FLOAT_INSET + dy));
+        textDialSave({fx: x / max.x, fy: y / max.y});
+        textDialPlace(el);
+      });
+      const end = e => {
+        clearTimeout(hold);
+        const tap = from && !from.mode && e.type === 'pointerup';
+        from = null;
+        el.classList.remove('dial', 'moving');
+        try { btn.releasePointerCapture(e.pointerId); } catch (err) { /* already released */ }
+        if (tap) textDialPeek();
+      };
+      btn.addEventListener('pointerup', end);
+      btn.addEventListener('pointercancel', end);
+      btn.addEventListener('wheel', e => {
+        e.preventDefault();
+        if (!e.deltaY) return;
+        textDialSet(textDialGet() + (e.deltaY < 0 ? 1 : -1));
+        textDialPeek();
+      }, {passive: false});
+      btn.addEventListener('keydown', e => {
+        const step = {ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1}[e.key];
+        if (!step) return;
+        e.preventDefault();
+        textDialSet(textDialGet() + step);
+        textDialPeek();
+      });
+      btn.addEventListener('contextmenu', e => {
+        e.preventDefault();
+        if (!textDialDesk() || typeof deskMenuOpen !== 'function') return;
+        deskMenuOpen(e.clientX, e.clientY, [
+          {label: 'Reset conversation text', run: textDialReset},
+          {label: 'Hide the text dial', hint: 'Settings brings it back', run: () => textDialSetHidden(true)},
+        ]);
+      });
+    }
+
+    function textDialPlace(el) {
+      const at = recentFloatXY(textDialPos(), recentFloatRoom(), {w: el.offsetWidth || 44, h: el.offsetHeight || 44});
+      el.style.left = at.x + RECENT_FLOAT_INSET + 'px';
+      el.style.top = at.y + RECENT_FLOAT_INSET + 'px';
+    }
+
+    function textDialSetHidden(hidden) {
+      textDialSave({hidden: !!hidden});
+      textDialDraw();
+    }
+
+    function textDialDraw() {
+      const el = document.getElementById('textDial');
+      if (!el) return;
+      const box = document.getElementById('textDialOn');
+      if (box) box.checked = !textDialPrefs().hidden;
+      const show = textDialShown();
+      el.classList.toggle('on', show);
+      if (!show) return;
+      textDialAria();
+      textDialPlace(el);
+    }
+
+    // Another page of this origin (the one framing this, or another tab) changed the size.
+    function textDialFollow(e) {
+      if (e.key !== TEXT_DIAL_FONT_KEY) return;
+      const v = parseInt(e.newValue, 10);
+      if (Number.isFinite(v)) document.documentElement.style.setProperty('--conv-font', v + 'px');
+      else document.documentElement.style.removeProperty('--conv-font');
+      textDialAria();
+    }
+
+    if (typeof document !== 'undefined' && document.addEventListener) {
+      window.addEventListener('storage', textDialFollow);
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', textDialMount);
+      else textDialMount();
     }
 
   </script>
