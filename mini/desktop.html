@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#1a1d22">
   <!-- Stamped by scripts/build.py, exactly as index.html's are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-15 00:24 5c0cd95e">
+  <meta name="app-built" content="2026-12-19 12:39 f88f84d9">
   <script>
     // A storage namespace for this page, from `?ns=<name>`: another machine's room opened here
     // through this relay (`remote_rooms.js`) is this same app at this same origin, talking to that
@@ -69,6 +69,133 @@
       S.key = function (i) { return own(this)[i] ?? null; };
       S.clear = function () { for (const k of own(this)) remove.call(this, prefix + k); };
       Object.defineProperty(S, 'length', {configurable: true, get() { return own(this).length; }});
+    })();
+
+  </script>
+  <script>
+// --- Diagnostic recorder --------------------------------------------------------------------------
+//
+// A short log of what the page itself went through, kept for the day a front-end bug needs more
+// than a description: when the page loaded and how (a reload the person did not ask for shows up
+// as a boot with no `reload` note before it), when it was hidden, shown, put away or restored,
+// when the socket opened and dropped, and every uncaught error, rejected promise and
+// console.error/warn. Kept in storage, so a reload — usually the very thing under investigation —
+// does not erase the evidence of what led up to it.
+//
+// Pulled, never pushed: the relay broadcasts `diag_request` when someone asks for it (GET
+// /api/diag with `X-Herdr-Diag: pull`, LAN only), and every open page answers with `diag_report`.
+// Nothing leaves the browser otherwise.
+//
+// What it records is about the page, never about the work: no composer text, no message bodies,
+// no pane contents. Strings are cut short and anything shaped like a token, a key or a relay
+// address is masked before it is stored. Loaded right after storage_ns.js, so errors thrown while
+// the other scripts load are caught too.
+
+    const DIAG_KEY = 'herdr_diag_log';
+    const DIAG_MAX = 500;
+    // This page load. Every row carries it, so one report holds several loads and says which is which.
+    const DIAG_SID = Math.random().toString(36).slice(2, 8);
+    let diagLog = [];
+    let diagTimer = 0;
+    try {
+      const v = JSON.parse(localStorage.getItem(DIAG_KEY) || '[]');
+      if (Array.isArray(v)) diagLog = v.slice(-DIAG_MAX);
+    } catch (e) { /* private mode or a damaged row: start again */ }
+
+    function diagScrub(s) {
+      return String(s)
+        .replace(/((?:token|key|secret|password|auth|session)[a-z_]*["']?\s*[=:]\s*["']?)[^\s&"',;]+/gi, '$1…')
+        .replace(/\b(wss?|https?):\/\/[^\s"'<>)]+/gi, '$1://…')
+        .slice(0, 400);
+    }
+
+    function diagClean(d) {
+      if (d == null || typeof d === 'number' || typeof d === 'boolean') return d;
+      if (typeof d === 'string') return diagScrub(d);
+      const out = {};
+      for (const [k, v] of Object.entries(d).slice(0, 16)) {
+        out[k] = (v == null || typeof v === 'number' || typeof v === 'boolean') ? v
+          : diagScrub(typeof v === 'string' ? v : JSON.stringify(v));
+      }
+      return out;
+    }
+
+    function diagSave() {
+      clearTimeout(diagTimer);
+      try { localStorage.setItem(DIAG_KEY, JSON.stringify(diagLog)); }
+      catch (e) { /* quota or private mode: the log lives as long as the page */ }
+    }
+
+    // The one entry point. `kind` is a short word; `data` a flat object of short values.
+    function diagNote(kind, data) {
+      const row = {t: Date.now(), s: DIAG_SID, k: String(kind).slice(0, 32)};
+      if (data !== undefined) row.d = diagClean(data);
+      diagLog.push(row);
+      if (diagLog.length > DIAG_MAX) diagLog.splice(0, diagLog.length - DIAG_MAX);
+      clearTimeout(diagTimer);
+      diagTimer = setTimeout(diagSave, 1000);
+    }
+
+    function diagMeta() {
+      const built = document.querySelector('meta[name="app-built"]');
+      return {
+        sid: DIAG_SID,
+        page: location.pathname.split('/').pop() || 'index.html',
+        built: built ? built.content : '',
+        channel: window.HERDR_CHANNEL || '',
+        ns: window.STORAGE_NS || '',
+        ua: navigator.userAgent.slice(0, 200),
+        standalone: !!(window.matchMedia && matchMedia('(display-mode: standalone)').matches)
+          || navigator.standalone === true,
+        viewport: `${innerWidth}x${innerHeight}`,
+        visible: document.visibilityState,
+        at: Date.now(),
+      };
+    }
+
+    // The answer to the relay's `diag_request`, on the socket it came in on.
+    function diagReport(id, socket) {
+      diagNote('diag', {asked: String(id || '').slice(0, 32)});
+      if (!socket || socket.readyState !== 1) return false;
+      socket.send(JSON.stringify({type: 'diag_report', id: String(id || ''), meta: diagMeta(),
+        entries: diagLog}));
+      return true;
+    }
+
+    (function diagMount() {
+      if (typeof window === 'undefined' || !window.addEventListener) return;
+      let nav = '';
+      try { nav = (performance.getEntriesByType('navigation')[0] || {}).type || ''; } catch (e) { /* old */ }
+      diagNote('boot', {nav, page: location.pathname.split('/').pop() || 'index.html',
+        hash: location.hash.split('/')[0].slice(0, 16), visible: document.visibilityState});
+      window.addEventListener('error', e => diagNote('error', {
+        msg: e.message, at: `${String(e.filename || '').split('/').pop()}:${e.lineno}:${e.colno}`}));
+      window.addEventListener('unhandledrejection', e => {
+        const r = e.reason;
+        diagNote('rejection', {msg: r && r.message ? r.message : String(r)});
+      });
+      document.addEventListener('visibilitychange', () => {
+        diagNote('visibility', {state: document.visibilityState});
+        if (document.hidden) diagSave();
+      });
+      window.addEventListener('pagehide', e => { diagNote('pagehide', {persisted: e.persisted}); diagSave(); });
+      window.addEventListener('pageshow', e => { if (e.persisted) diagNote('pageshow', {persisted: true}); });
+      window.addEventListener('online', () => diagNote('online'));
+      window.addEventListener('offline', () => diagNote('offline'));
+      document.addEventListener('freeze', () => { diagNote('freeze'); diagSave(); });
+      document.addEventListener('resume', () => diagNote('resume'));
+      for (const level of ['error', 'warn']) {
+        const orig = console[level];
+        if (typeof orig !== 'function') continue;
+        console[level] = function (...args) {
+          try {
+            diagNote('console', {level, msg: args.map(a => a instanceof Error ? a.message
+              : typeof a === 'string' ? a : (() => { try { return JSON.stringify(a); } catch (e) { return String(a); } })())
+              .join(' ')});
+          } catch (e) { /* the recorder never breaks the console */ }
+          return orig.apply(this, args);
+        };
+      }
     })();
 
   </script>
@@ -10622,7 +10749,7 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
           <label class="toggle-option"><input type="checkbox" id="textDialOn" onchange="textDialSetHidden(!this.checked)"> Text dial</label>
           <div class="hint">A round button over every screen for the General: its ring is the General's
             state and a press is its room in a panel. Drag it anywhere. Alt+G opens it. The text dial
-            sizes conversation text: press and drag up or down; hold still to move it.</div>
+            sizes conversation text: press and drag up or down. To move it, hold, let go, then drag.</div>
         </div>
 
         <div class="setting-group">
@@ -12377,6 +12504,36 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
           }
         }
       } catch (e) { /* a sweep is a tidy-up */ }
+    }
+
+    // A composer's per-room draft store that outlives the page: the same Map the composer already
+    // keeps, with every set and delete mirrored to storage through the helpers above. A reload --
+    // the app's own auto update, or the phone putting a backgrounded app away -- used to take a
+    // half-written message with it. Reads fall through to storage, so the first open of a room
+    // after a reload finds what was left in it. `json` for values that are not text.
+    class KeptDrafts extends Map {
+      constructor(prefix, json) {
+        super();
+        this.prefix = prefix;
+        this.json = !!json;
+        draftSweep(prefix);
+      }
+      get(k) {
+        if (super.has(k)) return super.get(k);
+        const raw = draftRead(this.prefix + k);
+        if (!raw) return undefined;
+        if (!this.json) return raw;
+        try { return JSON.parse(raw); } catch (e) { return undefined; }
+      }
+      set(k, v) {
+        super.set(k, v);
+        draftWrite(this.prefix + k, this.json ? JSON.stringify(v) : v);
+        return this;
+      }
+      delete(k) {
+        draftDrop(this.prefix + k);
+        return super.delete(k);
+      }
     }
 
     if (typeof addEventListener === 'function') addEventListener('pagehide', draftFlush);
@@ -21536,6 +21693,7 @@ convApplyTint();
       socket.onopen = () => {
         if (ws !== socket) return;
         opened = true;
+        if (typeof diagNote === 'function') diagNote('ws', {state: 'open'});
         if (typeof beaconOpened === 'function') beaconOpened();
         setStatus('connected');
         if (window.cue) cue('ready');
@@ -21550,8 +21708,9 @@ convApplyTint();
         if (typeof notifyLoad === 'function') notifyLoad();
         if (typeof passkeyLoad === 'function') passkeyLoad();
       };
-      socket.onclose = () => {
+      socket.onclose = (e) => {
         if (ws !== socket) return;
+        if (typeof diagNote === 'function') diagNote('ws', {state: 'closed', code: e && e.code, opened});
         stateSyncClose(socket);
         if (typeof cmdProjectFileReset === 'function') cmdProjectFileReset();
         // A record question asked on this socket will never be answered on the next one.
@@ -21577,6 +21736,10 @@ convApplyTint();
         noteBandwidth('received', e.data);
         const msg = JSON.parse(e.data);
         if (msg.type === 'pane_content') notePaneBandwidth(msg.pane_id, 'received', e.data);
+        if (msg.type === 'diag_request') {
+          if (typeof diagReport === 'function') diagReport(msg.id, socket);
+          return;
+        }
         handleMessage(msg);
       };
     }
@@ -24010,7 +24173,7 @@ convApplyTint();
     // Both pages load it and it builds its own markup, because the phone's sheets and a desktop
     // column share none.
     //
-    // What each harness takes, read off claude 2.1.282 and codex 0.165 on 2026-10-30:
+    // What each harness takes, read off claude 2.1.319 and codex 0.177 on 2026-12-18:
     //   claude  `/model <name>` and `/effort <level>`, two commands. Both also save the choice as
     //           claude's default for new sessions, which is claude's own rule and left alone.
     //   codex   `/model [<name>] [--reasoning=<level>]`, one command, this session only.
@@ -26535,8 +26698,8 @@ convApplyTint();
     // stays free text, because model names move faster than any list in this app. Keyed by
     // harness, so a provider that carries a model variable at all gets the names for its CLI.
     const MODEL_SUGGESTIONS = {
-      claude: ['claude-fable-5-2', 'claude-opus-5', 'claude-sonnet-5', 'claude-opus-4-8', 'claude-opus-4-8[1m]',
-               'claude-opus-4-6[1m]', 'claude-sonnet-4-6', 'claude-haiku-4-5'],
+      claude: ['claude-opus-5-5', 'claude-fable-5-2', 'claude-fable-5-1', 'claude-sonnet-5-5',
+               'claude-haiku-5-5', 'claude-opus-5-5[1m]', 'claude-opus-5', 'claude-sonnet-5'],
     };
 
     // The two model fields, drawn only where they do something. A provider with no `model_var`
@@ -42686,8 +42849,9 @@ convApplyTint();
 
     // Drafts, keyed by tab rather than by column. A draft belongs to the thing it is addressed to:
     // moving a conversation into another column, or flipping a column between two tabs, must not
-    // lose what was half-written to either. Session-only — nothing here is persisted (spec §5.3).
-    const deskDrafts = new Map();
+    // lose what was half-written to either. Kept in storage too (utils.js), so a reload -- the
+    // app's auto update among them -- does not lose it either.
+    const deskDrafts = new KeptDrafts('herdr_desk_draft:');
 
     // Who a conversation column is writing to, keyed by conversation id. The mobile dock keeps one
     // of these; five columns keep five, and they are about the room rather than the column, so two
@@ -46227,8 +46391,9 @@ convApplyTint();
 // value. Release keeps it. The value and its storage key are the ones the phone's A−/A+ and the
 // desktop's Text size menu already write, so all three agree.
 //
-// Press and hold without moving picks the button up instead, to drag it somewhere else; its place
-// is kept per device as the other bubbles' are. A tap peeks at the value. The mouse wheel over it
+// A drag is the dial however long the finger rests first. To move the button, hold still until
+// its ring turns orange and let go; the next drag moves it, and a tap cancels. Its place is kept
+// per device as the other bubbles' are. A tap peeks at the value. The mouse wheel over it
 // and the arrow keys step it. On the desktop a right-click offers Reset and Hide; Settings has the
 // switch on both pages. On the phone it shows only while a thread is on screen.
 //
@@ -46239,7 +46404,7 @@ convApplyTint();
     const TEXT_DIAL_FONT_KEY = 'herdr_conv_font_size';
     const TEXT_DIAL_MIN = 6, TEXT_DIAL_MAX = 24;
     const TEXT_DIAL_STEP_PX = 14;   // finger travel per 1px of text: a full 6–24 sweep is ~250px
-    const TEXT_DIAL_HOLD_MS = 450;  // a still press this long moves the button instead
+    const TEXT_DIAL_HOLD_MS = 600;  // a still press this long, then let go, arms a move
 
     function textDialPrefs() {
       try {
@@ -46316,7 +46481,9 @@ convApplyTint();
         touch-action: none; user-select: none; -webkit-user-select: none; }
       .text-dial-btn small { font-size: 11px; }
       .text-dial.dial .text-dial-btn { border-color: var(--blue); opacity: 1; }
-      .text-dial.moving .text-dial-btn { cursor: grabbing; transform: scale(1.12); border-color: var(--orange); }
+      .text-dial.holding .text-dial-btn, .text-dial.moving .text-dial-btn { border-color: var(--orange); }
+      .text-dial.moving .text-dial-btn { cursor: grab; transform: scale(1.12); }
+      .text-dial.holding .text-dial-wheel, .text-dial.moving .text-dial-wheel { opacity: 0; }
       .text-dial-btn:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
       .text-dial-wheel { position: absolute; top: 50%; width: 64px; height: 150px; margin-top: -75px;
         border-radius: 32px; background: var(--surface); border: 1px solid var(--border);
@@ -46349,7 +46516,7 @@ convApplyTint();
       el.className = 'text-dial';
       el.innerHTML = '<div class="text-dial-btn" id="textDialBtn" role="slider" tabindex="0"'
         + ` aria-label="Conversation text size" aria-valuemin="${TEXT_DIAL_MIN}" aria-valuemax="${TEXT_DIAL_MAX}"`
-        + ' title="Drag up or down for conversation text size · hold to move">A<small>a</small></div>'
+        + ' title="Drag up or down for conversation text size · hold, let go, then drag to move">A<small>a</small></div>'
         + '<div class="text-dial-wheel" id="textDialWheel" aria-hidden="true"></div>';
       document.body.appendChild(el);
       textDialBind(el);
@@ -46390,20 +46557,36 @@ convApplyTint();
       wheel.classList.toggle('left', !right);
     }
 
-    // One pointer, three outcomes decided by what it does first: moved past the slop before the
-    // hold is the dial; held still is the move; neither is a tap.
+    // A drag is always the dial, however long the finger rested first: a thumb on glass rests
+    // before it moves, and a hold that turned the drag into something else was the first thing
+    // tried on a phone. The wheel shows the moment the button is pressed, so the press reads as
+    // the dial being on. Moving the button is its own two-step gesture: hold still until the
+    // ring turns orange and let go, then the next drag moves it.
+    let textDialMoveArmed = false;
+    function textDialArmMove(on) {
+      textDialMoveArmed = !!on;
+      const el = document.getElementById('textDial');
+      if (el) el.classList.toggle('moving', textDialMoveArmed);
+    }
+
     function textDialBind(el) {
       const btn = el.querySelector('#textDialBtn');
       let from = null, hold = 0;
+      // iOS can still hand a vertical swipe to the thread behind a fixed button; the dial owns it.
+      btn.addEventListener('touchmove', e => e.preventDefault(), {passive: false});
       btn.addEventListener('pointerdown', e => {
         if (e.button !== 0) return;
         const r = el.getBoundingClientRect();
-        from = {x: e.clientX, y: e.clientY, left: r.left, top: r.top, v: textDialGet(), mode: null};
+        from = {x: e.clientX, y: e.clientY, left: r.left, top: r.top, v: textDialGet(),
+          mode: textDialMoveArmed ? 'move' : null, held: false};
         btn.setPointerCapture(e.pointerId);
+        if (from.mode) return;
+        textDialSide(el);
+        el.classList.add('dial');
         hold = setTimeout(() => {
           if (!from || from.mode) return;
-          from.mode = 'move';
-          el.classList.add('moving');
+          from.held = true;
+          el.classList.add('holding');
           if (navigator.vibrate) navigator.vibrate(10);
         }, TEXT_DIAL_HOLD_MS);
       });
@@ -46414,8 +46597,7 @@ convApplyTint();
           if (Math.abs(dx) + Math.abs(dy) < RECENT_FLOAT_SLOP) return;
           clearTimeout(hold);
           from.mode = 'dial';
-          textDialSide(el);
-          el.classList.add('dial');
+          el.classList.remove('holding');
         }
         if (from.mode === 'dial') {
           textDialSet(from.v + (dx - dy) / TEXT_DIAL_STEP_PX);
@@ -46430,11 +46612,16 @@ convApplyTint();
       });
       const end = e => {
         clearTimeout(hold);
-        const tap = from && !from.mode && e.type === 'pointerup';
+        const was = from;
         from = null;
-        el.classList.remove('dial', 'moving');
+        el.classList.remove('dial', 'holding');
         try { btn.releasePointerCapture(e.pointerId); } catch (err) { /* already released */ }
-        if (tap) textDialPeek();
+        if (!was || e.type !== 'pointerup') { textDialArmMove(false); return; }
+        if (was.mode === 'move') { textDialArmMove(false); return; }   // one move per arming
+        if (was.mode) return;                                           // a dial drag
+        if (was.held) { textDialArmMove(true); return; }                // held and let go: arm the move
+        if (textDialMoveArmed) { textDialArmMove(false); return; }      // a tap disarms
+        textDialPeek();
       };
       btn.addEventListener('pointerup', end);
       btn.addEventListener('pointercancel', end);
@@ -46497,6 +46684,121 @@ convApplyTint();
       window.addEventListener('storage', textDialFollow);
       if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', textDialMount);
       else textDialMount();
+    }
+
+  </script>
+  <script>
+// --- Auto update ----------------------------------------------------------------------------------
+//
+// A deployed build (GitHub Pages, production or dev channel) finds a newer deploy of its own channel
+// without the app being closed and reopened. Each deploy writes `version.json` beside the page
+// (scripts/web_release.sh); this page knows its own build from the `app-built` meta tag, and the
+// two are compared whenever the app comes back to the foreground, every five minutes while it is
+// on screen, and when the network returns.
+//
+// The running UI is never reloaded under the person. A newer build found while the app is open --
+// back from the background, on the five-minute check, or when the network returns -- shows a
+// banner hanging from the top with Reload, and waits for that press. Only a launch reloads by
+// itself: a page that has just loaded onto an older copy (a cached page, a home-screen app
+// reopened) moves to the newer one before anything is on screen to lose. Even then, text typed in
+// any field holds it to the banner.
+//
+// Off on a page the relay serves unbuilt (`app-built` empty), which is always current already, and
+// in a framed page, which reloads with the page around it.
+
+    const AUTO_UPDATE_EVERY_MS = 5 * 60 * 1000;
+
+    function autoUpdateMine() {
+      const m = document.querySelector('meta[name="app-built"]');
+      return m ? m.content : '';
+    }
+
+    // Text typed anywhere on screen, focused or not. A phone drops the focus when the app goes to
+    // the background, so a composer with a half-written message in it read as idle and the reload
+    // on return took the message with it. The composers keep their drafts in storage now as well;
+    // this keeps every other field's text too.
+    function autoUpdateBusy() {
+      const el = document.activeElement;
+      if (el && el.isContentEditable && String(el.textContent || '').trim()) return true;
+      for (const f of document.querySelectorAll('textarea, input:not([type]), input[type="text"], input[type="search"]')) {
+        if (f.readOnly || f.disabled || !String(f.value || '').trim()) continue;
+        if (f === el || f.getClientRects().length) return true;
+      }
+      return false;
+    }
+
+    function autoUpdateReload() {
+      if (typeof diagNote === 'function') diagNote('reload', {why: 'auto-update'});
+      location.reload();
+    }
+
+    // `opened`: the page has just loaded, so a reload is the launch finishing, not an interruption.
+    async function autoUpdateCheck(opened) {
+      const mine = autoUpdateMine();
+      if (!mine) return null;
+      let doc = null;
+      try {
+        const url = new URL('version.json', document.baseURI);
+        url.searchParams.set('t', String(Date.now()));   // past GitHub Pages' ten-minute cache
+        const r = await fetch(url.href, {cache: 'no-store'});
+        if (r.ok) doc = await r.json();
+      } catch (e) { return null; }   // offline, or no version.json on this host: nothing to say
+      if (!doc || typeof doc.built !== 'string' || !doc.built || doc.built === mine) return null;
+      if (opened && !autoUpdateBusy()) autoUpdateReload();
+      else autoUpdateBar(doc.built);
+      return doc.built;
+    }
+
+    function autoUpdateBar(built) {
+      let bar = document.getElementById('autoUpdateBar');
+      if (!bar) {
+        const style = document.createElement('style');
+        style.textContent = `
+          .auto-update-bar { position: fixed; left: 50%; top: calc(10px + env(safe-area-inset-top, 0px));
+            transform: translateX(-50%); z-index: 1000; animation: auto-update-in .22s ease-out; display: flex; align-items: center; gap: 10px;
+            max-width: calc(100vw - 32px); box-sizing: border-box; padding: 8px 8px 8px 14px;
+            border-radius: 10px; border: 1px solid var(--border); background: var(--surface);
+            color: var(--text); font-size: 0.8rem; box-shadow: 0 6px 24px rgba(0,0,0,.4); }
+          .auto-update-bar[hidden] { display: none; }
+          @keyframes auto-update-in { from { opacity: 0; transform: translate(-50%, -12px); } }
+          @media (prefers-reduced-motion: reduce) { .auto-update-bar { animation: none; } }
+          .auto-update-bar span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+          .auto-update-bar button { flex: none; min-height: 32px; padding: 0 12px; border-radius: 7px;
+            font: inherit; font-weight: 600; cursor: pointer; }
+          .auto-update-bar .go { border: 0; background: var(--blue); color: var(--bg); }
+          .auto-update-bar .later { border: 0; background: none; color: var(--muted); padding: 0 8px; }
+        `;
+        document.head.appendChild(style);
+        bar = document.createElement('div');
+        bar.id = 'autoUpdateBar';
+        bar.className = 'auto-update-bar';
+        bar.setAttribute('role', 'status');
+        bar.innerHTML = '<span></span><button type="button" class="go">Reload</button>'
+          + '<button type="button" class="later" aria-label="Not now">✕</button>';
+        bar.querySelector('.go').addEventListener('click', autoUpdateReload);
+        bar.querySelector('.later').addEventListener('click', () => { bar.hidden = true; });
+        document.body.appendChild(bar);
+      }
+      bar.querySelector('span').textContent = 'New build · ' + built;
+      bar.hidden = false;
+    }
+
+    function autoUpdateMount() {
+      if (window.self !== window.top || !autoUpdateMine()) return;
+      autoUpdateCheck(true);   // the launch
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') autoUpdateCheck(false);
+      });
+      // A page restored from the back-forward cache is the app coming back, not a launch.
+      window.addEventListener('pageshow', e => { if (e.persisted) autoUpdateCheck(false); });
+      window.addEventListener('online', () => autoUpdateCheck(false));
+      setInterval(() => { if (document.visibilityState === 'visible') autoUpdateCheck(false); },
+        AUTO_UPDATE_EVERY_MS);
+    }
+
+    if (typeof document !== 'undefined' && document.addEventListener) {
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', autoUpdateMount);
+      else autoUpdateMount();
     }
 
   </script>
