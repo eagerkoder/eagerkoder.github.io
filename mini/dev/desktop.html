@@ -37,7 +37,7 @@
   <meta name="theme-color" content="#1a1d22">
   <!-- Stamped by scripts/build.py, exactly as index.html's are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-19 12:46 5d45882b">
+  <meta name="app-built" content="2026-12-19 12:56 b9cdb08e">
   <script>
     // A storage namespace for this page, from `?ns=<name>`: another machine's room opened here
     // through this relay (`remote_rooms.js`) is this same app at this same origin, talking to that
@@ -1765,6 +1765,21 @@
        Solid, with the pane's own background as the text colour: highest contrast this page has,
        and it says which rows the button picked rather than only that something is selected. */
     .desk-term .summary-highlight::selection { background: var(--orange); color: var(--term-bg); }
+
+    /* conv_thread.js's "Show earlier", above the oldest bubble drawn: the phone's rule, the same
+       button. */
+    .conv-older { display: flex; justify-content: center; padding: 4px 0 10px; }
+    .conv-older-btn {
+      padding: 5px 14px;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      background: var(--surface);
+      color: var(--muted);
+      font: inherit;
+      font-size: 0.75rem;
+      cursor: pointer;
+    }
+    .conv-older-btn:hover { border-color: color-mix(in srgb, var(--blue) 45%, var(--border)); color: var(--text); }
 
     .desk-empty {
       margin: 0;
@@ -19371,7 +19386,7 @@ function markdownHtml(source) {
     // the harness id does not, and `agent` tells two providers apart in a thread whose entries were
     // read under one member. A question pairs with an answer only when both agree.
     function convParaWho(e) {
-      return e ? `${e.key || ''} ${e.agent || ''}` : '';
+      return e ? `${e.key || ''}\u0000${e.agent || ''}` : '';
     }
 
     function convParaPairs(entries) {
@@ -19750,6 +19765,44 @@ function markdownHtml(source) {
       return (convAtRank(e) ? '' : '~') + day + convClockFmt.time.format(date);
     }
 
+    // How many of a thread's newest entries are drawn. Every redraw rewrites the whole thread, and
+    // that costs in proportion to what is drawn: measured 2026-12-19 on a laptop, 200 bubbles of a
+    // working room took 55 ms and 1000 took 250 ms, several times that on a phone, paid on every
+    // change while a member works. A room that has done a week of heavy work held thousands, and
+    // the app froze for a second at a time. The rest is a press away; nothing is dropped.
+    const CONV_DRAW_ROWS = 150;
+    // Per conversation, how many the reader has asked for this session. Not kept: a reload is a
+    // fresh look, and starting from the newest end is what a fresh look wants.
+    const convDrawn = new Map();
+
+    // The first index drawn of `n` entries. Shared with the callers that put the relay's own
+    // "Load older" above the thread: while this window is hiding rows, that is the wrong button.
+    function convDrawFrom(n, conv) {
+      return Math.max(0, n - (convDrawn.get((conv && conv.id) || '') || CONV_DRAW_ROWS));
+    }
+
+    function convDrawMoreHtml(from, conv) {
+      if (!from) return '';
+      const id = escapeHtml(JSON.stringify((conv && conv.id) || ''));
+      return '<div class="conv-older"><button class="conv-older-btn" ' +
+        `onclick="convDrawMore(this, ${id})" title="Draw the messages above, already on this device">` +
+        `↑ Show ${Math.min(from, CONV_DRAW_ROWS)} earlier (${from} more)</button></div>`;
+    }
+
+    // The same two redraws an answer from the relay's record makes, and the same anchor: the reader
+    // stays on the bubble they were reading while the thread grows above it.
+    function convDrawMore(btn, id) {
+      convDrawn.set(id, (convDrawn.get(id) || CONV_DRAW_ROWS) + CONV_DRAW_ROWS);
+      const box = btn && btn.closest ? btn.closest('.conv-thread, .conv-wrap, .term-wrap, .desk-pane-body') : null;
+      const scroller = box && box.id === 'convWrap' && typeof hangConvBox === 'function' ? hangConvBox() : box;
+      if (scroller && typeof convOlderAnchor !== 'undefined') {
+        convOlderAnchor = {box: scroller, height: scroller.scrollHeight, at: Date.now(), pending: new Map()};
+      }
+      const drawn = [renderConvView(),
+                     typeof renderConvStandalone === 'function' ? renderConvStandalone(false) : null];
+      if (typeof convOlderRestore === 'function') Promise.all(drawn).then(convOlderRestore, convOlderRestore);
+    }
+
     // `self` is what an entry written before the recorder stamped its own label and harness falls
     // back to: the pane the thread is being read through, or nothing at all when it is being read
     // as a record with no pane behind it. `pick` is off for a thread that is not a selection —
@@ -19770,7 +19823,10 @@ function markdownHtml(source) {
       const gitSeen = new Map();
       const para = convParaPairs(entries);
       const groups = convParaGroups(entries, para.ask);
-      return entries.map((e, i) => {
+      const drawFrom = convDrawFrom(entries.length, conv);
+      return convDrawMoreHtml(drawFrom, conv) + entries.map((e, i) => {
+        // Above the window: drawn as nothing, for the same reason a folded entry is.
+        if (i < drawFrom) return '';
         // Folded into the answer below it. Drawn as nothing rather than removed, so every index
         // this thread hands out -- picks, the live status writer, the transfer sheet -- still names
         // the entry it named before the reader turned this on.
