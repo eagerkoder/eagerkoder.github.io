@@ -37,7 +37,7 @@
   <meta name="theme-color" content="#1a1d22">
   <!-- Stamped by scripts/build.py, exactly as index.html's are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-19 12:56 b9cdb08e">
+  <meta name="app-built" content="2026-12-19 13:03 8e29a4dc">
   <script>
     // A storage namespace for this page, from `?ns=<name>`: another machine's room opened here
     // through this relay (`remote_rooms.js`) is this same app at this same origin, talking to that
@@ -3361,6 +3361,10 @@
     }
 
     .version-list dt { color: var(--muted); }
+
+    /* Update production, under the versions it would change. */
+    .release-row { display: grid; gap: 6px; margin-top: 8px; }
+    .release-row[hidden], .release-row button[hidden] { display: none; }
 
     .version-list dd {
       margin: 0;
@@ -10806,6 +10810,10 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
             <dt>herdr CLI</dt><dd id="verHerdr">—</dd>
           </dl>
           <div class="hint" id="versionHint"></div>
+          <div class="release-row" id="releaseRow" hidden>
+            <div class="hint" id="releaseHint" role="status" aria-live="polite"></div>
+            <button id="releaseBtn" onclick="releaseProd(this)" disabled>Update production</button>
+          </div>
         </div>
 
         <div class="setting-group">
@@ -21966,6 +21974,10 @@ convApplyTint();
       else if (msg.type === 'versions') {
         if (typeof setRelayVersions === 'function') setRelayVersions(msg);
         if (typeof machNoteName === 'function') machNoteName(msg.machine);
+        if (typeof askWebRelease === 'function') askWebRelease();
+      }
+      else if (msg.type === 'web_release') {
+        if (typeof setWebRelease === 'function') setWebRelease(msg);
       }
       else if (msg.type === 'projects') {
         projects = msg.projects || [];
@@ -24853,6 +24865,60 @@ convApplyTint();
     }
 
     renderVersions();
+
+    // Update production, in the Versions tile: offered only where the relay can release (the
+    // machine whose hooks deploy dev) and only while the checked-out branch holds a web tree that
+    // production does not. The relay runs scripts/web_release.sh, every one of its gates included;
+    // the two presses are the approval a terminal would ask for as the token.
+    let webRelease = null;
+
+    function setWebRelease(msg) {
+      webRelease = msg || null;
+      renderWebRelease();
+    }
+
+    function webReleaseText(st, run) {
+      const last = (run.lines || []).slice(-1)[0] || '';
+      const ready = !!st.newer && st.clean && st.on_dev;
+      if (run.running) return {text: `Releasing ${st.head || ''} to production… ${last}`, can: false, busy: true};
+      if (run.ended && run.ok === false) return {text: `The last release failed: ${last || 'no reason given'}`, can: ready};
+      if (!st.newer) return {text: `Production is up to date (${(st.prod || {}).sha || st.head}).`, can: false, hide: true};
+      if (!st.clean) return {text: 'web/ has uncommitted changes on the relay\'s checkout, so nothing can be released.', can: false};
+      if (!st.on_dev) return {text: `${st.head} on ${st.branch} is not live on dev yet. It deploys there first, then it can go out.`, can: false};
+      return {text: `Production is ${(st.prod || {}).sha || 'unreleased'}. ${st.head} on ${st.branch} is live on dev and ready.`, can: true};
+    }
+
+    function renderWebRelease() {
+      const row = document.getElementById('releaseRow');
+      if (!row) return;
+      const st = (webRelease && webRelease.status) || {};
+      const run = (webRelease && webRelease.run) || {};
+      row.hidden = !st.available;
+      if (!st.available) return;
+      const view = webReleaseText(st, run);
+      const hint = document.getElementById('releaseHint');
+      hint.textContent = (webRelease.error ? webRelease.error + '. ' : '') + view.text;
+      hint.style.color = run.ended && run.ok === false && !run.running ? 'var(--orange)' : '';
+      const btn = document.getElementById('releaseBtn');
+      btn.hidden = !!view.hide;
+      btn.disabled = !view.can;
+      btn.textContent = view.busy ? 'Releasing…' : 'Update production';
+    }
+
+    function askWebRelease() {
+      if (typeof ws !== 'undefined' && ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({type: 'web_release', action: 'status'}));
+      }
+    }
+
+    function releaseProd(btn) {
+      if (!ws || ws.readyState !== WebSocket.OPEN) { showToast('Not connected to the relay'); return; }
+      armButton(btn, 'Press again to release this build to production', () => {
+        ws.send(JSON.stringify({type: 'web_release', action: 'prod'}));
+        btn.disabled = true;
+        btn.textContent = 'Releasing…';
+      });
+    }
 
   </script>
   <script>
