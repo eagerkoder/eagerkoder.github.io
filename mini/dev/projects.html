@@ -97,11 +97,138 @@
     })();
 
   </script>
+  <script>
+// --- Diagnostic recorder --------------------------------------------------------------------------
+//
+// A short log of what the page itself went through, kept for the day a front-end bug needs more
+// than a description: when the page loaded and how (a reload the person did not ask for shows up
+// as a boot with no `reload` note before it), when it was hidden, shown, put away or restored,
+// when the socket opened and dropped, and every uncaught error, rejected promise and
+// console.error/warn. Kept in storage, so a reload — usually the very thing under investigation —
+// does not erase the evidence of what led up to it.
+//
+// Pulled, never pushed: the relay broadcasts `diag_request` when someone asks for it (GET
+// /api/diag with `X-Herdr-Diag: pull`, LAN only), and every open page answers with `diag_report`.
+// Nothing leaves the browser otherwise.
+//
+// What it records is about the page, never about the work: no composer text, no message bodies,
+// no pane contents. Strings are cut short and anything shaped like a token, a key or a relay
+// address is masked before it is stored. Loaded right after storage_ns.js, so errors thrown while
+// the other scripts load are caught too.
+
+    const DIAG_KEY = 'herdr_diag_log';
+    const DIAG_MAX = 500;
+    // This page load. Every row carries it, so one report holds several loads and says which is which.
+    const DIAG_SID = Math.random().toString(36).slice(2, 8);
+    let diagLog = [];
+    let diagTimer = 0;
+    try {
+      const v = JSON.parse(localStorage.getItem(DIAG_KEY) || '[]');
+      if (Array.isArray(v)) diagLog = v.slice(-DIAG_MAX);
+    } catch (e) { /* private mode or a damaged row: start again */ }
+
+    function diagScrub(s) {
+      return String(s)
+        .replace(/((?:token|key|secret|password|auth|session)[a-z_]*["']?\s*[=:]\s*["']?)[^\s&"',;]+/gi, '$1…')
+        .replace(/\b(wss?|https?):\/\/[^\s"'<>)]+/gi, '$1://…')
+        .slice(0, 400);
+    }
+
+    function diagClean(d) {
+      if (d == null || typeof d === 'number' || typeof d === 'boolean') return d;
+      if (typeof d === 'string') return diagScrub(d);
+      const out = {};
+      for (const [k, v] of Object.entries(d).slice(0, 16)) {
+        out[k] = (v == null || typeof v === 'number' || typeof v === 'boolean') ? v
+          : diagScrub(typeof v === 'string' ? v : JSON.stringify(v));
+      }
+      return out;
+    }
+
+    function diagSave() {
+      clearTimeout(diagTimer);
+      try { localStorage.setItem(DIAG_KEY, JSON.stringify(diagLog)); }
+      catch (e) { /* quota or private mode: the log lives as long as the page */ }
+    }
+
+    // The one entry point. `kind` is a short word; `data` a flat object of short values.
+    function diagNote(kind, data) {
+      const row = {t: Date.now(), s: DIAG_SID, k: String(kind).slice(0, 32)};
+      if (data !== undefined) row.d = diagClean(data);
+      diagLog.push(row);
+      if (diagLog.length > DIAG_MAX) diagLog.splice(0, diagLog.length - DIAG_MAX);
+      clearTimeout(diagTimer);
+      diagTimer = setTimeout(diagSave, 1000);
+    }
+
+    function diagMeta() {
+      const built = document.querySelector('meta[name="app-built"]');
+      return {
+        sid: DIAG_SID,
+        page: location.pathname.split('/').pop() || 'index.html',
+        built: built ? built.content : '',
+        channel: window.HERDR_CHANNEL || '',
+        ns: window.STORAGE_NS || '',
+        ua: navigator.userAgent.slice(0, 200),
+        standalone: !!(window.matchMedia && matchMedia('(display-mode: standalone)').matches)
+          || navigator.standalone === true,
+        viewport: `${innerWidth}x${innerHeight}`,
+        visible: document.visibilityState,
+        at: Date.now(),
+      };
+    }
+
+    // The answer to the relay's `diag_request`, on the socket it came in on.
+    function diagReport(id, socket) {
+      diagNote('diag', {asked: String(id || '').slice(0, 32)});
+      if (!socket || socket.readyState !== 1) return false;
+      socket.send(JSON.stringify({type: 'diag_report', id: String(id || ''), meta: diagMeta(),
+        entries: diagLog}));
+      return true;
+    }
+
+    (function diagMount() {
+      if (typeof window === 'undefined' || !window.addEventListener) return;
+      let nav = '';
+      try { nav = (performance.getEntriesByType('navigation')[0] || {}).type || ''; } catch (e) { /* old */ }
+      diagNote('boot', {nav, page: location.pathname.split('/').pop() || 'index.html',
+        hash: location.hash.split('/')[0].slice(0, 16), visible: document.visibilityState});
+      window.addEventListener('error', e => diagNote('error', {
+        msg: e.message, at: `${String(e.filename || '').split('/').pop()}:${e.lineno}:${e.colno}`}));
+      window.addEventListener('unhandledrejection', e => {
+        const r = e.reason;
+        diagNote('rejection', {msg: r && r.message ? r.message : String(r)});
+      });
+      document.addEventListener('visibilitychange', () => {
+        diagNote('visibility', {state: document.visibilityState});
+        if (document.hidden) diagSave();
+      });
+      window.addEventListener('pagehide', e => { diagNote('pagehide', {persisted: e.persisted}); diagSave(); });
+      window.addEventListener('pageshow', e => { if (e.persisted) diagNote('pageshow', {persisted: true}); });
+      window.addEventListener('online', () => diagNote('online'));
+      window.addEventListener('offline', () => diagNote('offline'));
+      document.addEventListener('freeze', () => { diagNote('freeze'); diagSave(); });
+      document.addEventListener('resume', () => diagNote('resume'));
+      for (const level of ['error', 'warn']) {
+        const orig = console[level];
+        if (typeof orig !== 'function') continue;
+        console[level] = function (...args) {
+          try {
+            diagNote('console', {level, msg: args.map(a => a instanceof Error ? a.message
+              : typeof a === 'string' ? a : (() => { try { return JSON.stringify(a); } catch (e) { return String(a); } })())
+              .join(' ')});
+          } catch (e) { /* the recorder never breaks the console */ }
+          return orig.apply(this, args);
+        };
+      }
+    })();
+
+  </script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#1a1b26">
   <!-- Stamped by scripts/build.py, exactly as the other two pages' are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-18 16:32 916b2c10">
+  <meta name="app-built" content="2026-12-19 12:28 16232867">
   <!-- Settings' background tint, before first paint; src/app_tint.css draws it. -->
   <script>
     try {
@@ -5274,6 +5401,36 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
           }
         }
       } catch (e) { /* a sweep is a tidy-up */ }
+    }
+
+    // A composer's per-room draft store that outlives the page: the same Map the composer already
+    // keeps, with every set and delete mirrored to storage through the helpers above. A reload --
+    // the app's own auto update, or the phone putting a backgrounded app away -- used to take a
+    // half-written message with it. Reads fall through to storage, so the first open of a room
+    // after a reload finds what was left in it. `json` for values that are not text.
+    class KeptDrafts extends Map {
+      constructor(prefix, json) {
+        super();
+        this.prefix = prefix;
+        this.json = !!json;
+        draftSweep(prefix);
+      }
+      get(k) {
+        if (super.has(k)) return super.get(k);
+        const raw = draftRead(this.prefix + k);
+        if (!raw) return undefined;
+        if (!this.json) return raw;
+        try { return JSON.parse(raw); } catch (e) { return undefined; }
+      }
+      set(k, v) {
+        super.set(k, v);
+        draftWrite(this.prefix + k, this.json ? JSON.stringify(v) : v);
+        return this;
+      }
+      delete(k) {
+        draftDrop(this.prefix + k);
+        return super.delete(k);
+      }
     }
 
     if (typeof addEventListener === 'function') addEventListener('pagehide', draftFlush);
@@ -12143,6 +12300,7 @@ function convWebModeOf(conv) {
       socket.onopen = () => {
         if (ws !== socket) return;
         opened = true;
+        if (typeof diagNote === 'function') diagNote('ws', {state: 'open'});
         if (typeof beaconOpened === 'function') beaconOpened();
         setStatus('connected');
         if (window.cue) cue('ready');
@@ -12157,8 +12315,9 @@ function convWebModeOf(conv) {
         if (typeof notifyLoad === 'function') notifyLoad();
         if (typeof passkeyLoad === 'function') passkeyLoad();
       };
-      socket.onclose = () => {
+      socket.onclose = (e) => {
         if (ws !== socket) return;
+        if (typeof diagNote === 'function') diagNote('ws', {state: 'closed', code: e && e.code, opened});
         stateSyncClose(socket);
         if (typeof cmdProjectFileReset === 'function') cmdProjectFileReset();
         // A record question asked on this socket will never be answered on the next one.
@@ -12184,6 +12343,10 @@ function convWebModeOf(conv) {
         noteBandwidth('received', e.data);
         const msg = JSON.parse(e.data);
         if (msg.type === 'pane_content') notePaneBandwidth(msg.pane_id, 'received', e.data);
+        if (msg.type === 'diag_request') {
+          if (typeof diagReport === 'function') diagReport(msg.id, socket);
+          return;
+        }
         handleMessage(msg);
       };
     }

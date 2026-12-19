@@ -37,7 +37,7 @@
   <meta name="theme-color" content="#1a1d22">
   <!-- Stamped by scripts/build.py, exactly as index.html's are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-18 16:32 916b2c10">
+  <meta name="app-built" content="2026-12-19 12:28 16232867">
   <script>
     // A storage namespace for this page, from `?ns=<name>`: another machine's room opened here
     // through this relay (`remote_rooms.js`) is this same app at this same origin, talking to that
@@ -99,6 +99,133 @@
       S.key = function (i) { return own(this)[i] ?? null; };
       S.clear = function () { for (const k of own(this)) remove.call(this, prefix + k); };
       Object.defineProperty(S, 'length', {configurable: true, get() { return own(this).length; }});
+    })();
+
+  </script>
+  <script>
+// --- Diagnostic recorder --------------------------------------------------------------------------
+//
+// A short log of what the page itself went through, kept for the day a front-end bug needs more
+// than a description: when the page loaded and how (a reload the person did not ask for shows up
+// as a boot with no `reload` note before it), when it was hidden, shown, put away or restored,
+// when the socket opened and dropped, and every uncaught error, rejected promise and
+// console.error/warn. Kept in storage, so a reload — usually the very thing under investigation —
+// does not erase the evidence of what led up to it.
+//
+// Pulled, never pushed: the relay broadcasts `diag_request` when someone asks for it (GET
+// /api/diag with `X-Herdr-Diag: pull`, LAN only), and every open page answers with `diag_report`.
+// Nothing leaves the browser otherwise.
+//
+// What it records is about the page, never about the work: no composer text, no message bodies,
+// no pane contents. Strings are cut short and anything shaped like a token, a key or a relay
+// address is masked before it is stored. Loaded right after storage_ns.js, so errors thrown while
+// the other scripts load are caught too.
+
+    const DIAG_KEY = 'herdr_diag_log';
+    const DIAG_MAX = 500;
+    // This page load. Every row carries it, so one report holds several loads and says which is which.
+    const DIAG_SID = Math.random().toString(36).slice(2, 8);
+    let diagLog = [];
+    let diagTimer = 0;
+    try {
+      const v = JSON.parse(localStorage.getItem(DIAG_KEY) || '[]');
+      if (Array.isArray(v)) diagLog = v.slice(-DIAG_MAX);
+    } catch (e) { /* private mode or a damaged row: start again */ }
+
+    function diagScrub(s) {
+      return String(s)
+        .replace(/((?:token|key|secret|password|auth|session)[a-z_]*["']?\s*[=:]\s*["']?)[^\s&"',;]+/gi, '$1…')
+        .replace(/\b(wss?|https?):\/\/[^\s"'<>)]+/gi, '$1://…')
+        .slice(0, 400);
+    }
+
+    function diagClean(d) {
+      if (d == null || typeof d === 'number' || typeof d === 'boolean') return d;
+      if (typeof d === 'string') return diagScrub(d);
+      const out = {};
+      for (const [k, v] of Object.entries(d).slice(0, 16)) {
+        out[k] = (v == null || typeof v === 'number' || typeof v === 'boolean') ? v
+          : diagScrub(typeof v === 'string' ? v : JSON.stringify(v));
+      }
+      return out;
+    }
+
+    function diagSave() {
+      clearTimeout(diagTimer);
+      try { localStorage.setItem(DIAG_KEY, JSON.stringify(diagLog)); }
+      catch (e) { /* quota or private mode: the log lives as long as the page */ }
+    }
+
+    // The one entry point. `kind` is a short word; `data` a flat object of short values.
+    function diagNote(kind, data) {
+      const row = {t: Date.now(), s: DIAG_SID, k: String(kind).slice(0, 32)};
+      if (data !== undefined) row.d = diagClean(data);
+      diagLog.push(row);
+      if (diagLog.length > DIAG_MAX) diagLog.splice(0, diagLog.length - DIAG_MAX);
+      clearTimeout(diagTimer);
+      diagTimer = setTimeout(diagSave, 1000);
+    }
+
+    function diagMeta() {
+      const built = document.querySelector('meta[name="app-built"]');
+      return {
+        sid: DIAG_SID,
+        page: location.pathname.split('/').pop() || 'index.html',
+        built: built ? built.content : '',
+        channel: window.HERDR_CHANNEL || '',
+        ns: window.STORAGE_NS || '',
+        ua: navigator.userAgent.slice(0, 200),
+        standalone: !!(window.matchMedia && matchMedia('(display-mode: standalone)').matches)
+          || navigator.standalone === true,
+        viewport: `${innerWidth}x${innerHeight}`,
+        visible: document.visibilityState,
+        at: Date.now(),
+      };
+    }
+
+    // The answer to the relay's `diag_request`, on the socket it came in on.
+    function diagReport(id, socket) {
+      diagNote('diag', {asked: String(id || '').slice(0, 32)});
+      if (!socket || socket.readyState !== 1) return false;
+      socket.send(JSON.stringify({type: 'diag_report', id: String(id || ''), meta: diagMeta(),
+        entries: diagLog}));
+      return true;
+    }
+
+    (function diagMount() {
+      if (typeof window === 'undefined' || !window.addEventListener) return;
+      let nav = '';
+      try { nav = (performance.getEntriesByType('navigation')[0] || {}).type || ''; } catch (e) { /* old */ }
+      diagNote('boot', {nav, page: location.pathname.split('/').pop() || 'index.html',
+        hash: location.hash.split('/')[0].slice(0, 16), visible: document.visibilityState});
+      window.addEventListener('error', e => diagNote('error', {
+        msg: e.message, at: `${String(e.filename || '').split('/').pop()}:${e.lineno}:${e.colno}`}));
+      window.addEventListener('unhandledrejection', e => {
+        const r = e.reason;
+        diagNote('rejection', {msg: r && r.message ? r.message : String(r)});
+      });
+      document.addEventListener('visibilitychange', () => {
+        diagNote('visibility', {state: document.visibilityState});
+        if (document.hidden) diagSave();
+      });
+      window.addEventListener('pagehide', e => { diagNote('pagehide', {persisted: e.persisted}); diagSave(); });
+      window.addEventListener('pageshow', e => { if (e.persisted) diagNote('pageshow', {persisted: true}); });
+      window.addEventListener('online', () => diagNote('online'));
+      window.addEventListener('offline', () => diagNote('offline'));
+      document.addEventListener('freeze', () => { diagNote('freeze'); diagSave(); });
+      document.addEventListener('resume', () => diagNote('resume'));
+      for (const level of ['error', 'warn']) {
+        const orig = console[level];
+        if (typeof orig !== 'function') continue;
+        console[level] = function (...args) {
+          try {
+            diagNote('console', {level, msg: args.map(a => a instanceof Error ? a.message
+              : typeof a === 'string' ? a : (() => { try { return JSON.stringify(a); } catch (e) { return String(a); } })())
+              .join(' ')});
+          } catch (e) { /* the recorder never breaks the console */ }
+          return orig.apply(this, args);
+        };
+      }
     })();
 
   </script>
@@ -12410,6 +12537,36 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       } catch (e) { /* a sweep is a tidy-up */ }
     }
 
+    // A composer's per-room draft store that outlives the page: the same Map the composer already
+    // keeps, with every set and delete mirrored to storage through the helpers above. A reload --
+    // the app's own auto update, or the phone putting a backgrounded app away -- used to take a
+    // half-written message with it. Reads fall through to storage, so the first open of a room
+    // after a reload finds what was left in it. `json` for values that are not text.
+    class KeptDrafts extends Map {
+      constructor(prefix, json) {
+        super();
+        this.prefix = prefix;
+        this.json = !!json;
+        draftSweep(prefix);
+      }
+      get(k) {
+        if (super.has(k)) return super.get(k);
+        const raw = draftRead(this.prefix + k);
+        if (!raw) return undefined;
+        if (!this.json) return raw;
+        try { return JSON.parse(raw); } catch (e) { return undefined; }
+      }
+      set(k, v) {
+        super.set(k, v);
+        draftWrite(this.prefix + k, this.json ? JSON.stringify(v) : v);
+        return this;
+      }
+      delete(k) {
+        draftDrop(this.prefix + k);
+        return super.delete(k);
+      }
+    }
+
     if (typeof addEventListener === 'function') addEventListener('pagehide', draftFlush);
     if (typeof document === 'object' && document && document.addEventListener) {
       document.addEventListener('visibilitychange', () => { if (document.hidden) draftFlush(); });
@@ -21567,6 +21724,7 @@ convApplyTint();
       socket.onopen = () => {
         if (ws !== socket) return;
         opened = true;
+        if (typeof diagNote === 'function') diagNote('ws', {state: 'open'});
         if (typeof beaconOpened === 'function') beaconOpened();
         setStatus('connected');
         if (window.cue) cue('ready');
@@ -21581,8 +21739,9 @@ convApplyTint();
         if (typeof notifyLoad === 'function') notifyLoad();
         if (typeof passkeyLoad === 'function') passkeyLoad();
       };
-      socket.onclose = () => {
+      socket.onclose = (e) => {
         if (ws !== socket) return;
+        if (typeof diagNote === 'function') diagNote('ws', {state: 'closed', code: e && e.code, opened});
         stateSyncClose(socket);
         if (typeof cmdProjectFileReset === 'function') cmdProjectFileReset();
         // A record question asked on this socket will never be answered on the next one.
@@ -21608,6 +21767,10 @@ convApplyTint();
         noteBandwidth('received', e.data);
         const msg = JSON.parse(e.data);
         if (msg.type === 'pane_content') notePaneBandwidth(msg.pane_id, 'received', e.data);
+        if (msg.type === 'diag_request') {
+          if (typeof diagReport === 'function') diagReport(msg.id, socket);
+          return;
+        }
         handleMessage(msg);
       };
     }
@@ -42717,8 +42880,9 @@ convApplyTint();
 
     // Drafts, keyed by tab rather than by column. A draft belongs to the thing it is addressed to:
     // moving a conversation into another column, or flipping a column between two tabs, must not
-    // lose what was half-written to either. Session-only — nothing here is persisted (spec §5.3).
-    const deskDrafts = new Map();
+    // lose what was half-written to either. Kept in storage too (utils.js), so a reload -- the
+    // app's auto update among them -- does not lose it either.
+    const deskDrafts = new KeptDrafts('herdr_desk_draft:');
 
     // Who a conversation column is writing to, keyed by conversation id. The mobile dock keeps one
     // of these; five columns keep five, and they are about the room rather than the column, so two
@@ -46563,11 +46727,12 @@ convApplyTint();
 // two are compared whenever the app comes back to the foreground, every five minutes while it is
 // on screen, and when the network returns.
 //
-// Coming back to the foreground with a newer build waiting reloads at once: the person has just
-// opened the app, and a reload then reads as the launch it is. The one exception is a text field
-// with something typed in it and the focus on it, where the reload waits for the bar instead. A
-// newer build found while the app is in use shows a bar with Reload, never a reload under the
-// person's thumb.
+// The running UI is never reloaded under the person. A newer build found while the app is open --
+// back from the background, on the five-minute check, or when the network returns -- shows a
+// banner hanging from the top with Reload, and waits for that press. Only a launch reloads by
+// itself: a page that has just loaded onto an older copy (a cached page, a home-screen app
+// reopened) moves to the newer one before anything is on screen to lose. Even then, text typed in
+// any field holds it to the banner.
 //
 // Off on a page the relay serves unbuilt (`app-built` empty), which is always current already, and
 // in a framed page, which reloads with the page around it.
@@ -46579,15 +46744,26 @@ convApplyTint();
       return m ? m.content : '';
     }
 
+    // Text typed anywhere on screen, focused or not. A phone drops the focus when the app goes to
+    // the background, so a composer with a half-written message in it read as idle and the reload
+    // on return took the message with it. The composers keep their drafts in storage now as well;
+    // this keeps every other field's text too.
     function autoUpdateBusy() {
       const el = document.activeElement;
-      if (!el || !(el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable)) return false;
-      return !!String(el.value || el.textContent || '').trim();
+      if (el && el.isContentEditable && String(el.textContent || '').trim()) return true;
+      for (const f of document.querySelectorAll('textarea, input:not([type]), input[type="text"], input[type="search"]')) {
+        if (f.readOnly || f.disabled || !String(f.value || '').trim()) continue;
+        if (f === el || f.getClientRects().length) return true;
+      }
+      return false;
     }
 
-    function autoUpdateReload() { location.reload(); }
+    function autoUpdateReload() {
+      if (typeof diagNote === 'function') diagNote('reload', {why: 'auto-update'});
+      location.reload();
+    }
 
-    // `opened`: the app just came to the foreground.
+    // `opened`: the page has just loaded, so a reload is the launch finishing, not an interruption.
     async function autoUpdateCheck(opened) {
       const mine = autoUpdateMine();
       if (!mine) return null;
@@ -46609,12 +46785,14 @@ convApplyTint();
       if (!bar) {
         const style = document.createElement('style');
         style.textContent = `
-          .auto-update-bar { position: fixed; left: 50%; bottom: calc(76px + env(safe-area-inset-bottom, 0px));
-            transform: translateX(-50%); z-index: 1000; display: flex; align-items: center; gap: 10px;
+          .auto-update-bar { position: fixed; left: 50%; top: calc(10px + env(safe-area-inset-top, 0px));
+            transform: translateX(-50%); z-index: 1000; animation: auto-update-in .22s ease-out; display: flex; align-items: center; gap: 10px;
             max-width: calc(100vw - 32px); box-sizing: border-box; padding: 8px 8px 8px 14px;
             border-radius: 10px; border: 1px solid var(--border); background: var(--surface);
             color: var(--text); font-size: 0.8rem; box-shadow: 0 6px 24px rgba(0,0,0,.4); }
           .auto-update-bar[hidden] { display: none; }
+          @keyframes auto-update-in { from { opacity: 0; transform: translate(-50%, -12px); } }
+          @media (prefers-reduced-motion: reduce) { .auto-update-bar { animation: none; } }
           .auto-update-bar span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
           .auto-update-bar button { flex: none; min-height: 32px; padding: 0 12px; border-radius: 7px;
             font: inherit; font-weight: 600; cursor: pointer; }
@@ -46638,11 +46816,12 @@ convApplyTint();
 
     function autoUpdateMount() {
       if (window.self !== window.top || !autoUpdateMine()) return;
+      autoUpdateCheck(true);   // the launch
       document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') autoUpdateCheck(true);
+        if (document.visibilityState === 'visible') autoUpdateCheck(false);
       });
-      // A page restored from the back-forward cache is the app coming back too.
-      window.addEventListener('pageshow', e => { if (e.persisted) autoUpdateCheck(true); });
+      // A page restored from the back-forward cache is the app coming back, not a launch.
+      window.addEventListener('pageshow', e => { if (e.persisted) autoUpdateCheck(false); });
       window.addEventListener('online', () => autoUpdateCheck(false));
       setInterval(() => { if (document.visibilityState === 'visible') autoUpdateCheck(false); },
         AUTO_UPDATE_EVERY_MS);
