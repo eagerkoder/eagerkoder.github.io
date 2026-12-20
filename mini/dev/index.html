@@ -41,7 +41,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-19 13:08 0e4110f4">
+  <meta name="app-built" content="2026-12-20 10:48 f69b3b6b">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -14709,8 +14709,19 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       </select>
       <div class="hint">On, the address bar names what you are looking at — a pane, a conversation,
         a provider thread, a notebook — so the link can be copied and sent to somebody, and a
-        refresh comes back to it instead of to this list. Off keeps the address bar bare and a
-        refresh lands on the main page. A link somebody sends you still opens, either way.</div>
+        refresh comes back to it instead of to this list. Off keeps the address bar bare. A link
+        somebody sends you still opens, either way.</div>
+    </div>
+
+    <div class="setting-group">
+      <label for="resumePick">Reopen where you left off</label>
+      <select id="resumePick" onchange="setResume(this.value === 'on')">
+        <option value="on">On</option>
+        <option value="off">Off</option>
+      </select>
+      <div class="hint">On, the app opens on the screen you last had — the pane, conversation,
+        thread or panel — after a refresh and after the home-screen app was closed, kept on this
+        device for each machine. Off opens on the main page and forgets the last screen.</div>
     </div>
 
     <div class="setting-group">
@@ -51595,9 +51606,56 @@ function studioCardHtml() {
     }
 
     function syncDeepLinks() {
-      const pick = typeof document === 'object' && document
-        ? document.getElementById('deepLinksPick') : null;
+      const doc = typeof document === 'object' && document ? document : null;
+      const pick = doc ? doc.getElementById('deepLinksPick') : null;
       if (pick) pick.value = deepLinksOn() ? 'on' : 'off';
+      const resume = doc ? doc.getElementById('resumePick') : null;
+      if (resume) resume.value = resumeOn() ? 'on' : 'off';
+    }
+
+    // Reopen where you left off: the screen, as the link hashFor writes, kept in localStorage so a
+    // page loaded with no fragment comes back to it. A refresh already carries the fragment; what
+    // does not is the home-screen app, which is launched on its manifest's start_url every time the
+    // phone has closed it, and the address bar switched off. Its own switch, because the two answer
+    // different questions: one is what the address bar shows, the other where the app opens. Per
+    // machine config, since storage_ns.js namespaces every key.
+    const RESUME_KEY = 'herdr_resume', RESUME_AT_KEY = 'herdr_resume_at';
+    let resumeSaved = null;
+    // Nothing is written before hashBoot has read the place: a render ahead of it is the landing
+    // page, and saving that would forget the place on every load.
+    let resumeBooted = false;
+
+    function resumeOn() {
+      try { return localStorage.getItem(RESUME_KEY) !== 'off'; }
+      catch (e) { return true; }
+    }
+
+    function setResume(on) {
+      try {
+        localStorage.setItem(RESUME_KEY, on ? 'on' : 'off');
+        // Off forgets the place too: a switch that left it stored would bring it back when turned
+        // on again, which is a screen from whenever the switch was last touched.
+        if (!on) localStorage.removeItem(RESUME_AT_KEY);
+      } catch (e) { /* private mode: nothing kept anyway */ }
+      resumeSaved = null;
+      syncDeepLinks();
+      hashSync();
+    }
+
+    // Written only when it moved: hashSync runs on every render.
+    function resumeSave(want) {
+      if (!resumeBooted || !resumeOn() || want === resumeSaved) return;
+      resumeSaved = want;
+      try {
+        if (want) localStorage.setItem(RESUME_AT_KEY, want);
+        else localStorage.removeItem(RESUME_AT_KEY);
+      } catch (e) { /* private mode: this session only */ }
+    }
+
+    function resumeAt() {
+      if (!resumeOn()) return '';
+      try { return localStorage.getItem(RESUME_AT_KEY) || ''; }
+      catch (e) { return ''; }
     }
 
     // The last hash this file wrote or acted on. A traversal between two entries that differ only
@@ -51704,15 +51762,32 @@ function studioCardHtml() {
     // again on the snapshots that follow. Most destinations cannot be resolved before one:
     // an agent id names a pane the relay has not reported, and every landing section is empty.
     function hashBoot() {
-      const at = typeof location === 'object' && location ? location.hash : '';
+      let at = typeof location === 'object' && location ? location.hash : '';
+      let quiet = false;
+      // No fragment: where this browser last was, put into the address bar so that from here on
+      // it is exactly a reload of that link. A link somebody followed in always wins over it.
+      const own = typeof PHONE_ROOM === 'undefined' || PHONE_ROOM === null;
+      if (!at && own && typeof history === 'object' && history && history.replaceState) {
+        at = resumeAt();
+        if (at) {
+          history.replaceState(history.state, '', location.pathname + location.search + at);
+          quiet = true;
+        }
+      }
+      resumeBooted = true;
       hashLast = at;
-      if (at) hashArrive(at);
+      if (at) hashArrive(at, quiet);
     }
 
     // Somebody arriving at a destination: the document loaded on one, or a link pasted into the
     // page that is already open. Opened if it can be, held for the next snapshots if it cannot.
-    function hashArrive(at) {
+    // Quiet when the link is the place this browser was last: a pane that has since exited is
+    // nothing the reader asked for, so it falls back to the list without a toast.
+    let hashQuiet = false;
+
+    function hashArrive(at, quiet) {
       hashTries = 0;
+      hashQuiet = !!quiet;
       hashPending = hashOpen(at) ? '' : at;
       hashHold(!!hashPending);
     }
@@ -51746,7 +51821,7 @@ function studioCardHtml() {
       if (++hashTries < HASH_TRIES) return;
       hashPending = '';
       hashHold(false);
-      if (typeof showToast === 'function') showToast('Nothing open matches that link');
+      if (!hashQuiet && typeof showToast === 'function') showToast('Nothing open matches that link');
     }
 
     function hashSync() {
@@ -51773,6 +51848,10 @@ function studioCardHtml() {
         hashArrive(location.hash);
         return;
       }
+      // Kept before the switch below: the place is remembered whether or not the address bar
+      // shows it.
+      const want = hashFor();
+      resumeSave(want);
       // Switched off. Not merely "stop writing": a link followed while it is off leaves its own
       // fragment sitting in the address bar, and a refresh would then come back to it — which is
       // the half of this the switch exists to turn off. So the fragment comes off once the link
@@ -51784,7 +51863,6 @@ function studioCardHtml() {
         }
         return;
       }
-      const want = hashFor();
       hashLast = want;
       if (location.hash === want) return;
       // The state object is carried over untouched: this says where the walk's current entry is,
