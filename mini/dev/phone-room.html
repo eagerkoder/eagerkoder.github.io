@@ -41,7 +41,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-20 10:48 f69b3b6b">
+  <meta name="app-built" content="2026-12-20 11:11 343ab8f2">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -26653,7 +26653,11 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
 //
 // A drag is the dial however long the finger rests first. To move the button, hold still until
 // its ring turns orange and let go; the next drag moves it, and a tap cancels. Its place is kept
-// per device as the other bubbles' are. A tap peeks at the value. The mouse wheel over it
+// per device as the other bubbles' are. With a mouse a click peeks at the value. A finger is held
+// to a stricter standard, because a thumb brushing the button on its way across the thread was
+// opening the wheel and changing the size: a touch shows nothing until it has travelled
+// TEXT_DIAL_TOUCH_DEAD_PX, that travel is not counted, a flick (moving that far within
+// TEXT_DIAL_FLICK_MS of landing) is ignored to its end, and a tap shows nothing. The mouse wheel over it
 // and the arrow keys step it. On the desktop a right-click offers Reset and Hide; Settings has the
 // switch on both pages. On the phone it shows only while a thread is on screen.
 //
@@ -26665,6 +26669,8 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
     const TEXT_DIAL_MIN = 6, TEXT_DIAL_MAX = 24;
     const TEXT_DIAL_STEP_PX = 14;   // finger travel per 1px of text: a full 6–24 sweep is ~250px
     const TEXT_DIAL_HOLD_MS = 600;  // a still press this long, then let go, arms a move
+    const TEXT_DIAL_TOUCH_DEAD_PX = 12;  // a finger's travel before the dial engages, not counted
+    const TEXT_DIAL_FLICK_MS = 120;      // a finger that is that far this soon is passing, not dialing
 
     function textDialPrefs() {
       try {
@@ -26837,12 +26843,15 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       btn.addEventListener('pointerdown', e => {
         if (e.button !== 0) return;
         const r = el.getBoundingClientRect();
+        const touch = e.pointerType !== 'mouse';
         from = {x: e.clientX, y: e.clientY, left: r.left, top: r.top, v: textDialGet(),
-          mode: textDialMoveArmed ? 'move' : null, held: false};
-        btn.setPointerCapture(e.pointerId);
+          mode: textDialMoveArmed ? 'move' : null, held: false, touch, at: Date.now(),
+          dead: touch ? TEXT_DIAL_TOUCH_DEAD_PX : 0};
+        try { btn.setPointerCapture(e.pointerId); } catch (err) { /* a pointer the page did not see */ }
         if (from.mode) return;
         textDialSide(el);
-        el.classList.add('dial');
+        // A mouse press is meant; a finger landing may be passing, so its wheel waits for the drag.
+        if (!touch) el.classList.add('dial');
         hold = setTimeout(() => {
           if (!from || from.mode) return;
           from.held = true;
@@ -26854,13 +26863,17 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
         if (!from) return;
         const dx = e.clientX - from.x, dy = e.clientY - from.y;
         if (!from.mode) {
-          if (Math.abs(dx) + Math.abs(dy) < RECENT_FLOAT_SLOP) return;
+          if (Math.abs(dx) + Math.abs(dy) < Math.max(RECENT_FLOAT_SLOP, from.dead)) return;
           clearTimeout(hold);
-          from.mode = 'dial';
           el.classList.remove('holding');
+          if (from.touch && Date.now() - from.at < TEXT_DIAL_FLICK_MS) { from.mode = 'flick'; return; }
+          from.mode = 'dial';
+          el.classList.add('dial');
         }
+        if (from.mode === 'flick') return;
         if (from.mode === 'dial') {
-          textDialSet(from.v + (dx - dy) / TEXT_DIAL_STEP_PX);
+          const t = dx - dy;
+          textDialSet(from.v + Math.sign(t) * Math.max(0, Math.abs(t) - from.dead) / TEXT_DIAL_STEP_PX);
           return;
         }
         const room = recentFloatRoom();
@@ -26881,7 +26894,7 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
         if (was.mode) return;                                           // a dial drag
         if (was.held) { textDialArmMove(true); return; }                // held and let go: arm the move
         if (textDialMoveArmed) { textDialArmMove(false); return; }      // a tap disarms
-        textDialPeek();
+        if (!was.touch) textDialPeek();                                 // a finger's tap shows nothing
       };
       btn.addEventListener('pointerup', end);
       btn.addEventListener('pointercancel', end);
