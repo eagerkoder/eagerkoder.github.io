@@ -11,7 +11,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-20 10:50 f69b3b6b">
+  <meta name="app-built" content="2026-12-20 11:18 9979add5">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -247,16 +247,22 @@
       // Sluggishness, measured: a one-second timer that fires late means the main thread was busy
       // for that long, whatever kept it busy. Only while visible (a hidden page's timers are
       // throttled on purpose), and the clock restarts on return so the time away is not a stall.
-      let tick = performance.now();
+      // iOS runs the overdue timer *before* it delivers the visibilitychange that says the page is
+      // back, with visibilityState already 'visible', so every return from the background was
+      // logged as a stall of the whole time away. `away` is set on the way out and cleared only by
+      // the event on the way back, so that first timer is skipped whatever the state says.
+      let tick = performance.now(), away = document.hidden;
       setInterval(() => {
         const now = performance.now();
         const late = now - tick - 1000;
         tick = now;
-        if (late > 250 && document.visibilityState === 'visible') {
+        if (late > 250 && !away && document.visibilityState === 'visible') {
           diagNote('lag', {ms: Math.round(late), view: diagView(), dom: document.getElementsByTagName('*').length});
         }
       }, 1000);
-      document.addEventListener('visibilitychange', () => { tick = performance.now(); });
+      document.addEventListener('visibilitychange', () => { tick = performance.now(); away = document.hidden; });
+      window.addEventListener('pagehide', () => { away = true; });
+      window.addEventListener('pageshow', () => { tick = performance.now(); away = document.hidden; });
       // And the tasks themselves, where the browser reports them (Chrome; Safari does not).
       try {
         new PerformanceObserver(list => {
@@ -21565,10 +21571,11 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       };
       // Re-announcing the push subscription here rather than only at subscribe time is what makes
       // it survive the socket being down at the wrong moment — on a phone that is most of the time.
-      let opened = false;
+      let opened = false, openedAt = 0;
       socket.onopen = () => {
         if (ws !== socket) return;
         opened = true;
+        openedAt = Date.now();
         if (typeof diagNote === 'function') diagNote('ws', {state: 'open'});
         if (typeof beaconOpened === 'function') beaconOpened();
         setStatus('connected');
@@ -21602,7 +21609,16 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
         setStatus('disconnected');
         // A relay that refused this page will refuse it again in three seconds; only a reload
         // brings a page it will talk to.
-        if (!wsOutdated) setTimeout(connect, 3000);
+        // A socket that was up and dropped is retried at once, the first time: iOS reports the
+        // drop of a socket it killed in the background only when the page is back on screen, and
+        // three seconds of "disconnected" on every return to the app was most of what the phone
+        // felt slow at. A relay that is really down fails that try, which has not opened, and from
+        // then on it is every three seconds as before. Only for a socket that stayed up a while:
+        // one a relay accepts and then closes straight away would otherwise be a tight loop.
+        const lived = opened && Date.now() - openedAt > 5000;
+        if (!wsOutdated) setTimeout(() => {
+          if (ws === socket && !wsOutdated) connect();
+        }, lived && !document.hidden ? 0 : 3000);
         // Never reached the address this page holds: the tunnel may have moved while it was away.
         if (!opened && typeof beaconFind === 'function') beaconFind();
       };
@@ -21610,7 +21626,13 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       socket.onmessage = (e) => {
         if (ws !== socket) return;
         noteBandwidth('received', e.data);
-        const msg = JSON.parse(e.data);
+        // A frame cut short as iOS killed the socket under it arrived here unparseable, and threw.
+        let msg;
+        try { msg = JSON.parse(e.data); }
+        catch (err) {
+          if (typeof diagNote === 'function') diagNote('ws', {state: 'bad_frame', chars: String(e.data).length});
+          return;
+        }
         if (msg.type === 'pane_content') notePaneBandwidth(msg.pane_id, 'received', e.data);
         if (msg.type === 'diag_request') {
           if (typeof diagReport === 'function') diagReport(msg.id, socket);
@@ -26623,7 +26645,11 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
 //
 // A drag is the dial however long the finger rests first. To move the button, hold still until
 // its ring turns orange and let go; the next drag moves it, and a tap cancels. Its place is kept
-// per device as the other bubbles' are. A tap peeks at the value. The mouse wheel over it
+// per device as the other bubbles' are. With a mouse a click peeks at the value. A finger is held
+// to a stricter standard, because a thumb brushing the button on its way across the thread was
+// opening the wheel and changing the size: a touch shows nothing until it has travelled
+// TEXT_DIAL_TOUCH_DEAD_PX, that travel is not counted, a flick (moving that far within
+// TEXT_DIAL_FLICK_MS of landing) is ignored to its end, and a tap shows nothing. The mouse wheel over it
 // and the arrow keys step it. On the desktop a right-click offers Reset and Hide; Settings has the
 // switch on both pages. On the phone it shows only while a thread is on screen.
 //
@@ -26635,6 +26661,8 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
     const TEXT_DIAL_MIN = 6, TEXT_DIAL_MAX = 24;
     const TEXT_DIAL_STEP_PX = 14;   // finger travel per 1px of text: a full 6–24 sweep is ~250px
     const TEXT_DIAL_HOLD_MS = 600;  // a still press this long, then let go, arms a move
+    const TEXT_DIAL_TOUCH_DEAD_PX = 12;  // a finger's travel before the dial engages, not counted
+    const TEXT_DIAL_FLICK_MS = 120;      // a finger that is that far this soon is passing, not dialing
 
     function textDialPrefs() {
       try {
@@ -26789,9 +26817,9 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
 
     // A drag is always the dial, however long the finger rested first: a thumb on glass rests
     // before it moves, and a hold that turned the drag into something else was the first thing
-    // tried on a phone. The wheel shows the moment the button is pressed, so the press reads as
-    // the dial being on. Moving the button is its own two-step gesture: hold still until the
-    // ring turns orange and let go, then the next drag moves it.
+    // tried on a phone. The wheel waits for a deliberate touch drag. Moving the button is its
+    // own two-step gesture: hold still until the ring turns orange and let go, then the next
+    // drag moves it.
     let textDialMoveArmed = false;
     function textDialArmMove(on) {
       textDialMoveArmed = !!on;
@@ -26805,14 +26833,17 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       // iOS can still hand a vertical swipe to the thread behind a fixed button; the dial owns it.
       btn.addEventListener('touchmove', e => e.preventDefault(), {passive: false});
       btn.addEventListener('pointerdown', e => {
-        if (e.button !== 0) return;
+        if (e.button !== 0 || from) return;
         const r = el.getBoundingClientRect();
-        from = {x: e.clientX, y: e.clientY, left: r.left, top: r.top, v: textDialGet(),
-          mode: textDialMoveArmed ? 'move' : null, held: false};
-        btn.setPointerCapture(e.pointerId);
+        const touch = e.pointerType !== 'mouse';
+        from = {id: e.pointerId, x: e.clientX, y: e.clientY, left: r.left, top: r.top, v: textDialGet(),
+          mode: textDialMoveArmed ? 'move' : null, held: false, touch, at: Date.now(),
+          dead: touch ? TEXT_DIAL_TOUCH_DEAD_PX : 0};
+        try { btn.setPointerCapture(e.pointerId); } catch (err) { /* a pointer the page did not see */ }
         if (from.mode) return;
         textDialSide(el);
-        el.classList.add('dial');
+        // A mouse press is meant; a finger landing may be passing, so its wheel waits for the drag.
+        if (!touch) el.classList.add('dial');
         hold = setTimeout(() => {
           if (!from || from.mode) return;
           from.held = true;
@@ -26821,16 +26852,20 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
         }, TEXT_DIAL_HOLD_MS);
       });
       btn.addEventListener('pointermove', e => {
-        if (!from) return;
+        if (!from || from.id !== e.pointerId) return;
         const dx = e.clientX - from.x, dy = e.clientY - from.y;
         if (!from.mode) {
-          if (Math.abs(dx) + Math.abs(dy) < RECENT_FLOAT_SLOP) return;
+          if (Math.abs(dx) + Math.abs(dy) < Math.max(RECENT_FLOAT_SLOP, from.dead)) return;
           clearTimeout(hold);
-          from.mode = 'dial';
           el.classList.remove('holding');
+          if (from.touch && Date.now() - from.at < TEXT_DIAL_FLICK_MS) { from.mode = 'flick'; return; }
+          from.mode = 'dial';
+          el.classList.add('dial');
         }
+        if (from.mode === 'flick') return;
         if (from.mode === 'dial') {
-          textDialSet(from.v + (dx - dy) / TEXT_DIAL_STEP_PX);
+          const t = dx - dy;
+          textDialSet(from.v + Math.sign(t) * Math.max(0, Math.abs(t) - from.dead) / TEXT_DIAL_STEP_PX);
           return;
         }
         const room = recentFloatRoom();
@@ -26841,6 +26876,7 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
         textDialPlace(el);
       });
       const end = e => {
+        if (!from || from.id !== e.pointerId) return;
         clearTimeout(hold);
         const was = from;
         from = null;
@@ -26851,10 +26887,11 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
         if (was.mode) return;                                           // a dial drag
         if (was.held) { textDialArmMove(true); return; }                // held and let go: arm the move
         if (textDialMoveArmed) { textDialArmMove(false); return; }      // a tap disarms
-        textDialPeek();
+        if (!was.touch) textDialPeek();                                 // a finger's tap shows nothing
       };
       btn.addEventListener('pointerup', end);
       btn.addEventListener('pointercancel', end);
+      btn.addEventListener('lostpointercapture', end);
       btn.addEventListener('wheel', e => {
         e.preventDefault();
         if (!e.deltaY) return;

@@ -225,16 +225,22 @@
       // Sluggishness, measured: a one-second timer that fires late means the main thread was busy
       // for that long, whatever kept it busy. Only while visible (a hidden page's timers are
       // throttled on purpose), and the clock restarts on return so the time away is not a stall.
-      let tick = performance.now();
+      // iOS runs the overdue timer *before* it delivers the visibilitychange that says the page is
+      // back, with visibilityState already 'visible', so every return from the background was
+      // logged as a stall of the whole time away. `away` is set on the way out and cleared only by
+      // the event on the way back, so that first timer is skipped whatever the state says.
+      let tick = performance.now(), away = document.hidden;
       setInterval(() => {
         const now = performance.now();
         const late = now - tick - 1000;
         tick = now;
-        if (late > 250 && document.visibilityState === 'visible') {
+        if (late > 250 && !away && document.visibilityState === 'visible') {
           diagNote('lag', {ms: Math.round(late), view: diagView(), dom: document.getElementsByTagName('*').length});
         }
       }, 1000);
-      document.addEventListener('visibilitychange', () => { tick = performance.now(); });
+      document.addEventListener('visibilitychange', () => { tick = performance.now(); away = document.hidden; });
+      window.addEventListener('pagehide', () => { away = true; });
+      window.addEventListener('pageshow', () => { tick = performance.now(); away = document.hidden; });
       // And the tasks themselves, where the browser reports them (Chrome; Safari does not).
       try {
         new PerformanceObserver(list => {
@@ -262,7 +268,7 @@
   <meta name="theme-color" content="#1a1b26">
   <!-- Stamped by scripts/build.py, exactly as the other two pages' are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-20 10:50 f69b3b6b">
+  <meta name="app-built" content="2026-12-20 11:18 9979add5">
   <!-- Settings' background tint, before first paint; src/app_tint.css draws it. -->
   <script>
     try {
@@ -12329,10 +12335,11 @@ function convWebModeOf(conv) {
       };
       // Re-announcing the push subscription here rather than only at subscribe time is what makes
       // it survive the socket being down at the wrong moment — on a phone that is most of the time.
-      let opened = false;
+      let opened = false, openedAt = 0;
       socket.onopen = () => {
         if (ws !== socket) return;
         opened = true;
+        openedAt = Date.now();
         if (typeof diagNote === 'function') diagNote('ws', {state: 'open'});
         if (typeof beaconOpened === 'function') beaconOpened();
         setStatus('connected');
@@ -12366,7 +12373,16 @@ function convWebModeOf(conv) {
         setStatus('disconnected');
         // A relay that refused this page will refuse it again in three seconds; only a reload
         // brings a page it will talk to.
-        if (!wsOutdated) setTimeout(connect, 3000);
+        // A socket that was up and dropped is retried at once, the first time: iOS reports the
+        // drop of a socket it killed in the background only when the page is back on screen, and
+        // three seconds of "disconnected" on every return to the app was most of what the phone
+        // felt slow at. A relay that is really down fails that try, which has not opened, and from
+        // then on it is every three seconds as before. Only for a socket that stayed up a while:
+        // one a relay accepts and then closes straight away would otherwise be a tight loop.
+        const lived = opened && Date.now() - openedAt > 5000;
+        if (!wsOutdated) setTimeout(() => {
+          if (ws === socket && !wsOutdated) connect();
+        }, lived && !document.hidden ? 0 : 3000);
         // Never reached the address this page holds: the tunnel may have moved while it was away.
         if (!opened && typeof beaconFind === 'function') beaconFind();
       };
@@ -12374,7 +12390,13 @@ function convWebModeOf(conv) {
       socket.onmessage = (e) => {
         if (ws !== socket) return;
         noteBandwidth('received', e.data);
-        const msg = JSON.parse(e.data);
+        // A frame cut short as iOS killed the socket under it arrived here unparseable, and threw.
+        let msg;
+        try { msg = JSON.parse(e.data); }
+        catch (err) {
+          if (typeof diagNote === 'function') diagNote('ws', {state: 'bad_frame', chars: String(e.data).length});
+          return;
+        }
         if (msg.type === 'pane_content') notePaneBandwidth(msg.pane_id, 'received', e.data);
         if (msg.type === 'diag_request') {
           if (typeof diagReport === 'function') diagReport(msg.id, socket);
