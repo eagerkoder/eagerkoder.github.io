@@ -73,8 +73,10 @@
 // A short log of what the page itself went through, kept for the day a front-end bug needs more
 // than a description: when the page loaded and how (a reload the person did not ask for shows up
 // as a boot with no `reload` note before it), when it was hidden, shown, put away or restored,
-// when the socket opened and dropped, and every uncaught error, rejected promise and
-// console.error/warn. Kept in storage, so a reload — usually the very thing under investigation —
+// when the socket opened and dropped, every uncaught error, rejected promise and
+// console.error/warn, and every time the main thread was stuck for more than a quarter second
+// (`lag`, `longtask`), with the screen it happened on. A report also carries `perf`: storage by
+// key, IndexedDB, document size and heap, measured when asked. Kept in storage, so a reload — usually the very thing under investigation —
 // does not erase the evidence of what led up to it.
 //
 // Pulled, never pushed: the relay broadcasts `diag_request` when someone asks for it (GET
@@ -148,12 +150,53 @@
       };
     }
 
+    // Where the person is, for a `lag` row: the route's first segment, which names the screen.
+    function diagView() { return (location.hash || '#').split('/')[0].slice(0, 24) || '#'; }
+
+    // What the page is carrying when asked: storage by key (the biggest), the origin's whole
+    // storage use, IndexedDB databases, how many elements are in the document and how many bubbles,
+    // and the JS heap where the browser says. Sizes, never contents.
+    async function diagPerf() {
+      const out = {};
+      try {
+        const keys = [];
+        let total = 0;
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          const n = k.length + (localStorage.getItem(k) || '').length;
+          total += n;
+          keys.push([k, n]);
+        }
+        keys.sort((a, b) => b[1] - a[1]);
+        out.ls_keys = keys.length;
+        out.ls_chars = total;
+        out.ls_top = keys.slice(0, 12).map(([k, n]) => `${k.slice(0, 48)}=${n}`).join(' ');
+      } catch (e) { out.ls_err = String(e && e.message || e); }
+      try {
+        if (navigator.storage && navigator.storage.estimate) {
+          const est = await navigator.storage.estimate();
+          out.usage = est.usage;
+          out.quota = est.quota;
+        }
+      } catch (e) { /* not offered */ }
+      try {
+        if (indexedDB.databases) out.idb = (await indexedDB.databases()).map(d => d.name).join(' ');
+      } catch (e) { /* not offered */ }
+      out.dom = document.getElementsByTagName('*').length;
+      out.bubbles = document.querySelectorAll('.conv-msg').length;
+      if (performance.memory) out.heap = performance.memory.usedJSHeapSize;
+      out.lags = diagLog.filter(r => r.k === 'lag' && r.s === DIAG_SID).length;
+      return out;
+    }
+
     // The answer to the relay's `diag_request`, on the socket it came in on.
-    function diagReport(id, socket) {
+    async function diagReport(id, socket) {
       diagNote('diag', {asked: String(id || '').slice(0, 32)});
+      let perf = {};
+      try { perf = await diagPerf(); } catch (e) { /* the log still goes */ }
       if (!socket || socket.readyState !== 1) return false;
       socket.send(JSON.stringify({type: 'diag_report', id: String(id || ''), meta: diagMeta(),
-        entries: diagLog}));
+        perf, entries: diagLog}));
       return true;
     }
 
@@ -179,6 +222,33 @@
       window.addEventListener('offline', () => diagNote('offline'));
       document.addEventListener('freeze', () => { diagNote('freeze'); diagSave(); });
       document.addEventListener('resume', () => diagNote('resume'));
+      // Sluggishness, measured: a one-second timer that fires late means the main thread was busy
+      // for that long, whatever kept it busy. Only while visible (a hidden page's timers are
+      // throttled on purpose), and the clock restarts on return so the time away is not a stall.
+      // iOS runs the overdue timer *before* it delivers the visibilitychange that says the page is
+      // back, with visibilityState already 'visible', so every return from the background was
+      // logged as a stall of the whole time away. `away` is set on the way out and cleared only by
+      // the event on the way back, so that first timer is skipped whatever the state says.
+      let tick = performance.now(), away = document.hidden;
+      setInterval(() => {
+        const now = performance.now();
+        const late = now - tick - 1000;
+        tick = now;
+        if (late > 250 && !away && document.visibilityState === 'visible') {
+          diagNote('lag', {ms: Math.round(late), view: diagView(), dom: document.getElementsByTagName('*').length});
+        }
+      }, 1000);
+      document.addEventListener('visibilitychange', () => { tick = performance.now(); away = document.hidden; });
+      window.addEventListener('pagehide', () => { away = true; });
+      window.addEventListener('pageshow', () => { tick = performance.now(); away = document.hidden; });
+      // And the tasks themselves, where the browser reports them (Chrome; Safari does not).
+      try {
+        new PerformanceObserver(list => {
+          for (const e of list.getEntries()) {
+            if (e.duration > 200) diagNote('longtask', {ms: Math.round(e.duration), view: diagView()});
+          }
+        }).observe({type: 'longtask', buffered: true});
+      } catch (e) { /* not offered */ }
       for (const level of ['error', 'warn']) {
         const orig = console[level];
         if (typeof orig !== 'function') continue;
@@ -198,7 +268,7 @@
   <meta name="theme-color" content="#1a1b26">
   <!-- Stamped by scripts/build.py, exactly as the other two pages' are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-19 12:39 f88f84d9">
+  <meta name="app-built" content="2026-12-20 18:12 ec516c2a">
   <!-- Settings' background tint, before first paint; src/app_tint.css draws it. -->
   <script>
     try {
@@ -12265,10 +12335,11 @@ function convWebModeOf(conv) {
       };
       // Re-announcing the push subscription here rather than only at subscribe time is what makes
       // it survive the socket being down at the wrong moment — on a phone that is most of the time.
-      let opened = false;
+      let opened = false, openedAt = 0;
       socket.onopen = () => {
         if (ws !== socket) return;
         opened = true;
+        openedAt = Date.now();
         if (typeof diagNote === 'function') diagNote('ws', {state: 'open'});
         if (typeof beaconOpened === 'function') beaconOpened();
         setStatus('connected');
@@ -12302,7 +12373,16 @@ function convWebModeOf(conv) {
         setStatus('disconnected');
         // A relay that refused this page will refuse it again in three seconds; only a reload
         // brings a page it will talk to.
-        if (!wsOutdated) setTimeout(connect, 3000);
+        // A socket that was up and dropped is retried at once, the first time: iOS reports the
+        // drop of a socket it killed in the background only when the page is back on screen, and
+        // three seconds of "disconnected" on every return to the app was most of what the phone
+        // felt slow at. A relay that is really down fails that try, which has not opened, and from
+        // then on it is every three seconds as before. Only for a socket that stayed up a while:
+        // one a relay accepts and then closes straight away would otherwise be a tight loop.
+        const lived = opened && Date.now() - openedAt > 5000;
+        if (!wsOutdated) setTimeout(() => {
+          if (ws === socket && !wsOutdated) connect();
+        }, lived && !document.hidden ? 0 : 3000);
         // Never reached the address this page holds: the tunnel may have moved while it was away.
         if (!opened && typeof beaconFind === 'function') beaconFind();
       };
@@ -12310,7 +12390,13 @@ function convWebModeOf(conv) {
       socket.onmessage = (e) => {
         if (ws !== socket) return;
         noteBandwidth('received', e.data);
-        const msg = JSON.parse(e.data);
+        // A frame cut short as iOS killed the socket under it arrived here unparseable, and threw.
+        let msg;
+        try { msg = JSON.parse(e.data); }
+        catch (err) {
+          if (typeof diagNote === 'function') diagNote('ws', {state: 'bad_frame', chars: String(e.data).length});
+          return;
+        }
         if (msg.type === 'pane_content') notePaneBandwidth(msg.pane_id, 'received', e.data);
         if (msg.type === 'diag_request') {
           if (typeof diagReport === 'function') diagReport(msg.id, socket);
@@ -12392,6 +12478,10 @@ function convWebModeOf(conv) {
       else if (msg.type === 'versions') {
         if (typeof setRelayVersions === 'function') setRelayVersions(msg);
         if (typeof machNoteName === 'function') machNoteName(msg.machine);
+        if (typeof askWebRelease === 'function') askWebRelease();
+      }
+      else if (msg.type === 'web_release') {
+        if (typeof setWebRelease === 'function') setWebRelease(msg);
       }
       else if (msg.type === 'projects') {
         projects = msg.projects || [];
@@ -13389,6 +13479,61 @@ function convWebModeOf(conv) {
     }
 
     renderVersions();
+
+    // Update production, in the Versions tile: offered only where the relay can release (the
+    // machine whose hooks deploy dev) and only while the checked-out branch holds a web tree that
+    // production does not. The relay runs scripts/web_release.sh, every one of its gates included;
+    // the two presses are the approval a terminal would ask for as the token.
+    let webRelease = null;
+
+    function setWebRelease(msg) {
+      webRelease = msg || null;
+      renderWebRelease();
+    }
+
+    function webReleaseText(st, run) {
+      const last = (run.lines || []).slice(-1)[0] || '';
+      const ready = !!st.newer && st.clean && st.on_dev;
+      if (run.running) return {text: `Releasing ${st.head || ''} to production… ${last}`, can: false, busy: true};
+      if (run.ended && run.ok === false) return {text: `The last release failed: ${last || 'no reason given'}`, can: ready};
+      if (!st.newer) return {text: `Production is up to date (${(st.prod || {}).sha || st.head}).`, can: false, current: true};
+      if (!st.clean) return {text: 'web/ has uncommitted changes on the relay\'s checkout, so nothing can be released.', can: false};
+      if (!st.on_dev) return {text: `${st.head} on ${st.branch} is not live on dev yet. It deploys there first, then it can go out.`, can: false};
+      return {text: `Production is ${(st.prod || {}).sha || 'unreleased'}. ${st.head} on ${st.branch} is live on dev and ready.`, can: true};
+    }
+
+    function renderWebRelease() {
+      const row = document.getElementById('releaseRow');
+      if (!row) return;
+      const st = (webRelease && webRelease.status) || {};
+      const run = (webRelease && webRelease.run) || {};
+      row.hidden = !st.available;
+      if (!st.available) return;
+      const view = webReleaseText(st, run);
+      const hint = document.getElementById('releaseHint');
+      hint.textContent = (webRelease.error ? webRelease.error + '. ' : '') + view.text;
+      hint.style.color = run.ended && run.ok === false && !run.running ? 'var(--orange)' : '';
+      const btn = document.getElementById('releaseBtn');
+      // Always there, so the way to release is where the person expects it; greyed and named for
+      // what it would do when it has nothing to do.
+      btn.disabled = !view.can;
+      btn.textContent = view.busy ? 'Releasing…' : (view.current ? 'Up to date' : 'Update production');
+    }
+
+    function askWebRelease() {
+      if (typeof ws !== 'undefined' && ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({type: 'web_release', action: 'status'}));
+      }
+    }
+
+    function releaseProd(btn) {
+      if (!ws || ws.readyState !== WebSocket.OPEN) { showToast('Not connected to the relay'); return; }
+      armButton(btn, 'Press again to release this build to production', () => {
+        ws.send(JSON.stringify({type: 'web_release', action: 'prod'}));
+        btn.disabled = true;
+        btn.textContent = 'Releasing…';
+      });
+    }
 
   </script>
   <script>

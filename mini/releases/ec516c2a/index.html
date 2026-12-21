@@ -11,7 +11,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-19 12:39 f88f84d9">
+  <meta name="app-built" content="2026-12-20 18:12 ec516c2a">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -95,8 +95,10 @@
 // A short log of what the page itself went through, kept for the day a front-end bug needs more
 // than a description: when the page loaded and how (a reload the person did not ask for shows up
 // as a boot with no `reload` note before it), when it was hidden, shown, put away or restored,
-// when the socket opened and dropped, and every uncaught error, rejected promise and
-// console.error/warn. Kept in storage, so a reload — usually the very thing under investigation —
+// when the socket opened and dropped, every uncaught error, rejected promise and
+// console.error/warn, and every time the main thread was stuck for more than a quarter second
+// (`lag`, `longtask`), with the screen it happened on. A report also carries `perf`: storage by
+// key, IndexedDB, document size and heap, measured when asked. Kept in storage, so a reload — usually the very thing under investigation —
 // does not erase the evidence of what led up to it.
 //
 // Pulled, never pushed: the relay broadcasts `diag_request` when someone asks for it (GET
@@ -170,12 +172,53 @@
       };
     }
 
+    // Where the person is, for a `lag` row: the route's first segment, which names the screen.
+    function diagView() { return (location.hash || '#').split('/')[0].slice(0, 24) || '#'; }
+
+    // What the page is carrying when asked: storage by key (the biggest), the origin's whole
+    // storage use, IndexedDB databases, how many elements are in the document and how many bubbles,
+    // and the JS heap where the browser says. Sizes, never contents.
+    async function diagPerf() {
+      const out = {};
+      try {
+        const keys = [];
+        let total = 0;
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          const n = k.length + (localStorage.getItem(k) || '').length;
+          total += n;
+          keys.push([k, n]);
+        }
+        keys.sort((a, b) => b[1] - a[1]);
+        out.ls_keys = keys.length;
+        out.ls_chars = total;
+        out.ls_top = keys.slice(0, 12).map(([k, n]) => `${k.slice(0, 48)}=${n}`).join(' ');
+      } catch (e) { out.ls_err = String(e && e.message || e); }
+      try {
+        if (navigator.storage && navigator.storage.estimate) {
+          const est = await navigator.storage.estimate();
+          out.usage = est.usage;
+          out.quota = est.quota;
+        }
+      } catch (e) { /* not offered */ }
+      try {
+        if (indexedDB.databases) out.idb = (await indexedDB.databases()).map(d => d.name).join(' ');
+      } catch (e) { /* not offered */ }
+      out.dom = document.getElementsByTagName('*').length;
+      out.bubbles = document.querySelectorAll('.conv-msg').length;
+      if (performance.memory) out.heap = performance.memory.usedJSHeapSize;
+      out.lags = diagLog.filter(r => r.k === 'lag' && r.s === DIAG_SID).length;
+      return out;
+    }
+
     // The answer to the relay's `diag_request`, on the socket it came in on.
-    function diagReport(id, socket) {
+    async function diagReport(id, socket) {
       diagNote('diag', {asked: String(id || '').slice(0, 32)});
+      let perf = {};
+      try { perf = await diagPerf(); } catch (e) { /* the log still goes */ }
       if (!socket || socket.readyState !== 1) return false;
       socket.send(JSON.stringify({type: 'diag_report', id: String(id || ''), meta: diagMeta(),
-        entries: diagLog}));
+        perf, entries: diagLog}));
       return true;
     }
 
@@ -201,6 +244,33 @@
       window.addEventListener('offline', () => diagNote('offline'));
       document.addEventListener('freeze', () => { diagNote('freeze'); diagSave(); });
       document.addEventListener('resume', () => diagNote('resume'));
+      // Sluggishness, measured: a one-second timer that fires late means the main thread was busy
+      // for that long, whatever kept it busy. Only while visible (a hidden page's timers are
+      // throttled on purpose), and the clock restarts on return so the time away is not a stall.
+      // iOS runs the overdue timer *before* it delivers the visibilitychange that says the page is
+      // back, with visibilityState already 'visible', so every return from the background was
+      // logged as a stall of the whole time away. `away` is set on the way out and cleared only by
+      // the event on the way back, so that first timer is skipped whatever the state says.
+      let tick = performance.now(), away = document.hidden;
+      setInterval(() => {
+        const now = performance.now();
+        const late = now - tick - 1000;
+        tick = now;
+        if (late > 250 && !away && document.visibilityState === 'visible') {
+          diagNote('lag', {ms: Math.round(late), view: diagView(), dom: document.getElementsByTagName('*').length});
+        }
+      }, 1000);
+      document.addEventListener('visibilitychange', () => { tick = performance.now(); away = document.hidden; });
+      window.addEventListener('pagehide', () => { away = true; });
+      window.addEventListener('pageshow', () => { tick = performance.now(); away = document.hidden; });
+      // And the tasks themselves, where the browser reports them (Chrome; Safari does not).
+      try {
+        new PerformanceObserver(list => {
+          for (const e of list.getEntries()) {
+            if (e.duration > 200) diagNote('longtask', {ms: Math.round(e.duration), view: diagView()});
+          }
+        }).observe({type: 'longtask', buffered: true});
+      } catch (e) { /* not offered */ }
       for (const level of ['error', 'warn']) {
         const orig = console[level];
         if (typeof orig !== 'function') continue;
@@ -1468,6 +1538,10 @@
     }
 
     .version-list dt { color: var(--muted); }
+
+    /* Update production, under the versions it would change. */
+    .release-row { display: grid; gap: 6px; margin-top: 8px; }
+    .release-row[hidden] { display: none; }
 
     .version-list dd {
       margin: 0;
@@ -14527,6 +14601,10 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
         <dt>herdr CLI</dt><dd id="verHerdr">—</dd>
       </dl>
       <div class="hint" id="versionHint"></div>
+      <div class="release-row" id="releaseRow" hidden>
+        <div class="hint" id="releaseHint" role="status" aria-live="polite"></div>
+        <button id="releaseBtn" onclick="releaseProd(this)" disabled>Update production</button>
+      </div>
     </div>
 
     <div class="setting-group">
@@ -14606,8 +14684,19 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       </select>
       <div class="hint">On, the address bar names what you are looking at — a pane, a conversation,
         a provider thread, a notebook — so the link can be copied and sent to somebody, and a
-        refresh comes back to it instead of to this list. Off keeps the address bar bare and a
-        refresh lands on the main page. A link somebody sends you still opens, either way.</div>
+        refresh comes back to it instead of to this list. Off keeps the address bar bare. A link
+        somebody sends you still opens, either way.</div>
+    </div>
+
+    <div class="setting-group">
+      <label for="resumePick">Reopen where you left off</label>
+      <select id="resumePick" onchange="setResume(this.value === 'on')">
+        <option value="on">On</option>
+        <option value="off">Off</option>
+      </select>
+      <div class="hint">On, the app opens on the screen you last had — the pane, conversation,
+        thread or panel — after a refresh and after the home-screen app was closed, kept on this
+        device for each machine. Off opens on the main page and forgets the last screen.</div>
     </div>
 
     <div class="setting-group">
@@ -20039,6 +20128,61 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
 
     renderVersions();
 
+    // Update production, in the Versions tile: offered only where the relay can release (the
+    // machine whose hooks deploy dev) and only while the checked-out branch holds a web tree that
+    // production does not. The relay runs scripts/web_release.sh, every one of its gates included;
+    // the two presses are the approval a terminal would ask for as the token.
+    let webRelease = null;
+
+    function setWebRelease(msg) {
+      webRelease = msg || null;
+      renderWebRelease();
+    }
+
+    function webReleaseText(st, run) {
+      const last = (run.lines || []).slice(-1)[0] || '';
+      const ready = !!st.newer && st.clean && st.on_dev;
+      if (run.running) return {text: `Releasing ${st.head || ''} to production… ${last}`, can: false, busy: true};
+      if (run.ended && run.ok === false) return {text: `The last release failed: ${last || 'no reason given'}`, can: ready};
+      if (!st.newer) return {text: `Production is up to date (${(st.prod || {}).sha || st.head}).`, can: false, current: true};
+      if (!st.clean) return {text: 'web/ has uncommitted changes on the relay\'s checkout, so nothing can be released.', can: false};
+      if (!st.on_dev) return {text: `${st.head} on ${st.branch} is not live on dev yet. It deploys there first, then it can go out.`, can: false};
+      return {text: `Production is ${(st.prod || {}).sha || 'unreleased'}. ${st.head} on ${st.branch} is live on dev and ready.`, can: true};
+    }
+
+    function renderWebRelease() {
+      const row = document.getElementById('releaseRow');
+      if (!row) return;
+      const st = (webRelease && webRelease.status) || {};
+      const run = (webRelease && webRelease.run) || {};
+      row.hidden = !st.available;
+      if (!st.available) return;
+      const view = webReleaseText(st, run);
+      const hint = document.getElementById('releaseHint');
+      hint.textContent = (webRelease.error ? webRelease.error + '. ' : '') + view.text;
+      hint.style.color = run.ended && run.ok === false && !run.running ? 'var(--orange)' : '';
+      const btn = document.getElementById('releaseBtn');
+      // Always there, so the way to release is where the person expects it; greyed and named for
+      // what it would do when it has nothing to do.
+      btn.disabled = !view.can;
+      btn.textContent = view.busy ? 'Releasing…' : (view.current ? 'Up to date' : 'Update production');
+    }
+
+    function askWebRelease() {
+      if (typeof ws !== 'undefined' && ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({type: 'web_release', action: 'status'}));
+      }
+    }
+
+    function releaseProd(btn) {
+      if (!ws || ws.readyState !== WebSocket.OPEN) { showToast('Not connected to the relay'); return; }
+      armButton(btn, 'Press again to release this build to production', () => {
+        ws.send(JSON.stringify({type: 'web_release', action: 'prod'}));
+        btn.disabled = true;
+        btn.textContent = 'Releasing…';
+      });
+    }
+
   </script>
   <script>
     // Machine configs: the relays this browser switches between, from one page. A tab each in the
@@ -21427,10 +21571,11 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       };
       // Re-announcing the push subscription here rather than only at subscribe time is what makes
       // it survive the socket being down at the wrong moment — on a phone that is most of the time.
-      let opened = false;
+      let opened = false, openedAt = 0;
       socket.onopen = () => {
         if (ws !== socket) return;
         opened = true;
+        openedAt = Date.now();
         if (typeof diagNote === 'function') diagNote('ws', {state: 'open'});
         if (typeof beaconOpened === 'function') beaconOpened();
         setStatus('connected');
@@ -21464,7 +21609,16 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
         setStatus('disconnected');
         // A relay that refused this page will refuse it again in three seconds; only a reload
         // brings a page it will talk to.
-        if (!wsOutdated) setTimeout(connect, 3000);
+        // A socket that was up and dropped is retried at once, the first time: iOS reports the
+        // drop of a socket it killed in the background only when the page is back on screen, and
+        // three seconds of "disconnected" on every return to the app was most of what the phone
+        // felt slow at. A relay that is really down fails that try, which has not opened, and from
+        // then on it is every three seconds as before. Only for a socket that stayed up a while:
+        // one a relay accepts and then closes straight away would otherwise be a tight loop.
+        const lived = opened && Date.now() - openedAt > 5000;
+        if (!wsOutdated) setTimeout(() => {
+          if (ws === socket && !wsOutdated) connect();
+        }, lived && !document.hidden ? 0 : 3000);
         // Never reached the address this page holds: the tunnel may have moved while it was away.
         if (!opened && typeof beaconFind === 'function') beaconFind();
       };
@@ -21472,7 +21626,13 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       socket.onmessage = (e) => {
         if (ws !== socket) return;
         noteBandwidth('received', e.data);
-        const msg = JSON.parse(e.data);
+        // A frame cut short as iOS killed the socket under it arrived here unparseable, and threw.
+        let msg;
+        try { msg = JSON.parse(e.data); }
+        catch (err) {
+          if (typeof diagNote === 'function') diagNote('ws', {state: 'bad_frame', chars: String(e.data).length});
+          return;
+        }
         if (msg.type === 'pane_content') notePaneBandwidth(msg.pane_id, 'received', e.data);
         if (msg.type === 'diag_request') {
           if (typeof diagReport === 'function') diagReport(msg.id, socket);
@@ -21554,6 +21714,10 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       else if (msg.type === 'versions') {
         if (typeof setRelayVersions === 'function') setRelayVersions(msg);
         if (typeof machNoteName === 'function') machNoteName(msg.machine);
+        if (typeof askWebRelease === 'function') askWebRelease();
+      }
+      else if (msg.type === 'web_release') {
+        if (typeof setWebRelease === 'function') setWebRelease(msg);
       }
       else if (msg.type === 'projects') {
         projects = msg.projects || [];
@@ -26481,8 +26645,13 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
 //
 // A drag is the dial however long the finger rests first. To move the button, hold still until
 // its ring turns orange and let go; the next drag moves it, and a tap cancels. Its place is kept
-// per device as the other bubbles' are. A tap peeks at the value. The mouse wheel over it
-// and the arrow keys step it. On the desktop a right-click offers Reset and Hide; Settings has the
+// per device as the other bubbles' are. A tap or click opens the wheel and leaves it open: tap a
+// number on it to take that size, tap the button or anywhere else to close it. A finger shows
+// nothing on landing and its drag engages only after TEXT_DIAL_TOUCH_DEAD_PX, which is not
+// counted, so a thumb brushing the button does not change the size; one that moved further than
+// a tap's slop but short of that does nothing at all. (A rule that ignored a finger
+// reaching that distance quickly also ignored every ordinary drag on a real phone, and was
+// removed.) The mouse wheel over it and the arrow keys step it. On the desktop a right-click offers Reset and Hide; Settings has the
 // switch on both pages. On the phone it shows only while a thread is on screen.
 //
 // A framed page (the General's panel, a remote room) draws no dial, but follows a change made in
@@ -26493,6 +26662,7 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
     const TEXT_DIAL_MIN = 6, TEXT_DIAL_MAX = 24;
     const TEXT_DIAL_STEP_PX = 14;   // finger travel per 1px of text: a full 6–24 sweep is ~250px
     const TEXT_DIAL_HOLD_MS = 600;  // a still press this long, then let go, arms a move
+    const TEXT_DIAL_TOUCH_DEAD_PX = 12;  // a finger's travel before the dial engages, not counted
 
     function textDialPrefs() {
       try {
@@ -26573,20 +26743,24 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       .text-dial.moving .text-dial-btn { cursor: grab; transform: scale(1.12); }
       .text-dial.holding .text-dial-wheel, .text-dial.moving .text-dial-wheel { opacity: 0; }
       .text-dial-btn:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
-      .text-dial-wheel { position: absolute; top: 50%; width: 64px; height: 150px; margin-top: -75px;
+      .text-dial-wheel { position: absolute; top: 50%; width: 64px; height: 170px; margin-top: -85px;
         border-radius: 32px; background: var(--surface); border: 1px solid var(--border);
         box-shadow: 0 6px 24px rgba(0,0,0,.4); overflow: hidden; pointer-events: none;
         opacity: 0; transition: opacity .15s; display: flex; flex-direction: column;
         align-items: center; justify-content: center; }
       .text-dial-wheel.right { left: 54px; }
       .text-dial-wheel.left { right: 54px; }
-      .text-dial.dial .text-dial-wheel, .text-dial.peek .text-dial-wheel { opacity: 1; }
-      .text-dial-wheel span { height: 26px; line-height: 26px; font-variant-numeric: tabular-nums;
+      .text-dial.dial .text-dial-wheel, .text-dial.peek .text-dial-wheel, .text-dial.open .text-dial-wheel { opacity: 1; }
+      .text-dial.open .text-dial-wheel { pointer-events: auto; }
+      .text-dial.open .text-dial-btn { border-color: var(--blue); opacity: 1; }
+      .text-dial.open .text-dial-wheel span:not(:empty) { cursor: pointer; }
+      .text-dial.open .text-dial-wheel::before, .text-dial.open .text-dial-wheel::after { height: 18px; }
+      .text-dial-wheel span { height: 30px; line-height: 30px; width: 100%; text-align: center; font-variant-numeric: tabular-nums;
         color: var(--muted); font-size: 12px; }
       .text-dial-wheel span.n1 { opacity: .7; font-size: 13px; }
       .text-dial-wheel span.n2 { opacity: .35; }
       .text-dial-wheel span.cur { color: var(--text); font-size: 20px; font-weight: 700;
-        height: 34px; line-height: 34px; width: 100%; text-align: center;
+        height: 38px; line-height: 38px;
         border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
       .text-dial-wheel::before, .text-dial-wheel::after { content: ''; position: absolute; left: 0; right: 0;
         height: 40px; pointer-events: none; }
@@ -26620,10 +26794,12 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       btn.setAttribute('aria-valuetext', v + ' pixels');
       const wheel = document.getElementById('textDialWheel');
       if (!wheel) return;
-      wheel.innerHTML = [2, 1, 0, -1, -2].map(d => {
+      const html = [2, 1, 0, -1, -2].map(d => {
         const n = v + d, cls = d === 0 ? 'cur' : 'n' + Math.abs(d);
-        return `<span class="${cls}">${n >= TEXT_DIAL_MIN && n <= TEXT_DIAL_MAX ? n : ''}</span>`;
+        return `<span class="${cls}" data-v="${n}">${n >= TEXT_DIAL_MIN && n <= TEXT_DIAL_MAX ? n : ''}</span>`;
       }).join('');
+      // Keep a pressed number alive through a snapshot, until its click arrives.
+      if (wheel.innerHTML !== html) wheel.innerHTML = html;
     }
 
     let textDialPeekTimer = 0;
@@ -26647,14 +26823,22 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
 
     // A drag is always the dial, however long the finger rested first: a thumb on glass rests
     // before it moves, and a hold that turned the drag into something else was the first thing
-    // tried on a phone. The wheel shows the moment the button is pressed, so the press reads as
-    // the dial being on. Moving the button is its own two-step gesture: hold still until the
-    // ring turns orange and let go, then the next drag moves it.
+    // tried on a phone. The wheel waits for a deliberate touch drag. Moving the button is its
+    // own two-step gesture: hold still until the ring turns orange and let go, then the next
+    // drag moves it.
     let textDialMoveArmed = false;
     function textDialArmMove(on) {
       textDialMoveArmed = !!on;
       const el = document.getElementById('textDial');
       if (el) el.classList.toggle('moving', textDialMoveArmed);
+    }
+
+    // A tap leaves the wheel open as a picker; a press anywhere outside the dial closes it.
+    function textDialOpen(on) {
+      const el = document.getElementById('textDial');
+      if (!el) return;
+      if (on) { textDialSide(el); clearTimeout(textDialPeekTimer); el.classList.remove('peek'); }
+      el.classList.toggle('open', !!on);
     }
 
     function textDialBind(el) {
@@ -26663,14 +26847,17 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       // iOS can still hand a vertical swipe to the thread behind a fixed button; the dial owns it.
       btn.addEventListener('touchmove', e => e.preventDefault(), {passive: false});
       btn.addEventListener('pointerdown', e => {
-        if (e.button !== 0) return;
+        if (e.button !== 0 || from) return;
         const r = el.getBoundingClientRect();
-        from = {x: e.clientX, y: e.clientY, left: r.left, top: r.top, v: textDialGet(),
-          mode: textDialMoveArmed ? 'move' : null, held: false};
-        btn.setPointerCapture(e.pointerId);
+        const touch = e.pointerType !== 'mouse';
+        from = {id: e.pointerId, x: e.clientX, y: e.clientY, left: r.left, top: r.top, v: textDialGet(),
+          mode: textDialMoveArmed ? 'move' : null, held: false, touch, far: 0,
+          dead: touch ? TEXT_DIAL_TOUCH_DEAD_PX : 0};
+        try { btn.setPointerCapture(e.pointerId); } catch (err) { /* a pointer the page did not see */ }
         if (from.mode) return;
         textDialSide(el);
-        el.classList.add('dial');
+        // A mouse press is meant; a finger landing may be passing, so its wheel waits for the drag.
+        if (!touch) el.classList.add('dial');
         hold = setTimeout(() => {
           if (!from || from.mode) return;
           from.held = true;
@@ -26679,16 +26866,19 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
         }, TEXT_DIAL_HOLD_MS);
       });
       btn.addEventListener('pointermove', e => {
-        if (!from) return;
+        if (!from || from.id !== e.pointerId) return;
         const dx = e.clientX - from.x, dy = e.clientY - from.y;
         if (!from.mode) {
-          if (Math.abs(dx) + Math.abs(dy) < RECENT_FLOAT_SLOP) return;
+          from.far = Math.max(from.far, Math.abs(dx) + Math.abs(dy));
+          if (from.far < Math.max(RECENT_FLOAT_SLOP, from.dead)) return;
           clearTimeout(hold);
-          from.mode = 'dial';
           el.classList.remove('holding');
+          from.mode = 'dial';
+          el.classList.add('dial');
         }
         if (from.mode === 'dial') {
-          textDialSet(from.v + (dx - dy) / TEXT_DIAL_STEP_PX);
+          const t = dx - dy;
+          textDialSet(from.v + Math.sign(t) * Math.max(0, Math.abs(t) - from.dead) / TEXT_DIAL_STEP_PX);
           return;
         }
         const room = recentFloatRoom();
@@ -26699,6 +26889,7 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
         textDialPlace(el);
       });
       const end = e => {
+        if (!from || from.id !== e.pointerId) return;
         clearTimeout(hold);
         const was = from;
         from = null;
@@ -26709,10 +26900,26 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
         if (was.mode) return;                                           // a dial drag
         if (was.held) { textDialArmMove(true); return; }                // held and let go: arm the move
         if (textDialMoveArmed) { textDialArmMove(false); return; }      // a tap disarms
-        textDialPeek();
+        if (was.far >= RECENT_FLOAT_SLOP) return;                       // a brush, not a tap
+        textDialOpen(!el.classList.contains('open'));                   // a tap opens or closes the picker
       };
       btn.addEventListener('pointerup', end);
       btn.addEventListener('pointercancel', end);
+      btn.addEventListener('lostpointercapture', end);
+      el.querySelector('#textDialWheel').addEventListener('click', e => {
+        const n = parseInt(e.target.dataset && e.target.dataset.v, 10);
+        if (!Number.isFinite(n) || !e.target.textContent) return;
+        textDialSet(n);
+      });
+      document.addEventListener('pointerdown', e => {
+        if (el.classList.contains('open') && !el.contains(e.target)) textDialOpen(false);
+      }, true);
+      document.addEventListener('keydown', e => {
+        if (e.defaultPrevented || e.key !== 'Escape' || !el.classList.contains('open')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        textDialOpen(false);
+      }, true);
       btn.addEventListener('wheel', e => {
         e.preventDefault();
         if (!e.deltaY) return;
@@ -26754,7 +26961,7 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       if (box) box.checked = !textDialPrefs().hidden;
       const show = textDialShown();
       el.classList.toggle('on', show);
-      if (!show) return;
+      if (!show) { el.classList.remove('open'); return; }
       textDialAria();
       textDialPlace(el);
     }
@@ -35399,7 +35606,7 @@ function convWebModeOf(conv) {
     // the harness id does not, and `agent` tells two providers apart in a thread whose entries were
     // read under one member. A question pairs with an answer only when both agree.
     function convParaWho(e) {
-      return e ? `${e.key || ''} ${e.agent || ''}` : '';
+      return e ? `${e.key || ''}\u0000${e.agent || ''}` : '';
     }
 
     function convParaPairs(entries) {
@@ -35778,6 +35985,44 @@ function convWebModeOf(conv) {
       return (convAtRank(e) ? '' : '~') + day + convClockFmt.time.format(date);
     }
 
+    // How many of a thread's newest entries are drawn. Every redraw rewrites the whole thread, and
+    // that costs in proportion to what is drawn: measured 2026-12-19 on a laptop, 200 bubbles of a
+    // working room took 55 ms and 1000 took 250 ms, several times that on a phone, paid on every
+    // change while a member works. A room that has done a week of heavy work held thousands, and
+    // the app froze for a second at a time. The rest is a press away; nothing is dropped.
+    const CONV_DRAW_ROWS = 150;
+    // Per conversation, how many the reader has asked for this session. Not kept: a reload is a
+    // fresh look, and starting from the newest end is what a fresh look wants.
+    const convDrawn = new Map();
+
+    // The first index drawn of `n` entries. Shared with the callers that put the relay's own
+    // "Load older" above the thread: while this window is hiding rows, that is the wrong button.
+    function convDrawFrom(n, conv) {
+      return Math.max(0, n - (convDrawn.get((conv && conv.id) || '') || CONV_DRAW_ROWS));
+    }
+
+    function convDrawMoreHtml(from, conv) {
+      if (!from) return '';
+      const id = escapeHtml(JSON.stringify((conv && conv.id) || ''));
+      return '<div class="conv-older"><button class="conv-older-btn" ' +
+        `onclick="convDrawMore(this, ${id})" title="Draw the messages above, already on this device">` +
+        `↑ Show ${Math.min(from, CONV_DRAW_ROWS)} earlier (${from} more)</button></div>`;
+    }
+
+    // The same two redraws an answer from the relay's record makes, and the same anchor: the reader
+    // stays on the bubble they were reading while the thread grows above it.
+    function convDrawMore(btn, id) {
+      convDrawn.set(id, (convDrawn.get(id) || CONV_DRAW_ROWS) + CONV_DRAW_ROWS);
+      const box = btn && btn.closest ? btn.closest('.conv-thread, .conv-wrap, .term-wrap, .desk-pane-body') : null;
+      const scroller = box && box.id === 'convWrap' && typeof hangConvBox === 'function' ? hangConvBox() : box;
+      if (scroller && typeof convOlderAnchor !== 'undefined') {
+        convOlderAnchor = {box: scroller, height: scroller.scrollHeight, at: Date.now(), pending: new Map()};
+      }
+      const drawn = [renderConvView(),
+                     typeof renderConvStandalone === 'function' ? renderConvStandalone(false) : null];
+      if (typeof convOlderRestore === 'function') Promise.all(drawn).then(convOlderRestore, convOlderRestore);
+    }
+
     // `self` is what an entry written before the recorder stamped its own label and harness falls
     // back to: the pane the thread is being read through, or nothing at all when it is being read
     // as a record with no pane behind it. `pick` is off for a thread that is not a selection —
@@ -35798,7 +36043,10 @@ function convWebModeOf(conv) {
       const gitSeen = new Map();
       const para = convParaPairs(entries);
       const groups = convParaGroups(entries, para.ask);
-      return entries.map((e, i) => {
+      const drawFrom = convDrawFrom(entries.length, conv);
+      return convDrawMoreHtml(drawFrom, conv) + entries.map((e, i) => {
+        // Above the window: drawn as nothing, for the same reason a folded entry is.
+        if (i < drawFrom) return '';
         // Folded into the answer below it. Drawn as nothing rather than removed, so every index
         // this thread hands out -- picks, the live status writer, the transfer sheet -- still names
         // the entry it named before the reader turned this on.
@@ -36805,7 +37053,7 @@ convApplyTint();
         joint ? entries.length : -1, convsForPane(a)) +
         (joint ? convMembersHtml(thread, recs) : '') +
         // Above the oldest bubble, which is where the reader is by the time they want it.
-        (typeof convOlderHtml === 'function' ? convOlderHtml(want) : '') + (entries.length
+        (typeof convOlderHtml === 'function' && !convDrawFrom(entries.length, conv) ? convOlderHtml(want) : '') + (entries.length
         ? convEntriesHtml(entries, { key: key, agent: a.agent, config: a.config,
                                      label: paneLabel(a) }, paired, undefined, conv)
         : (all.length
@@ -46755,7 +47003,7 @@ function nlmSourceDelete(source) {
       const rosterHtml = convRosterOpen ? convRosterHtml(conv, composed.recs, hidden) : '';
       if (rosterHtml !== convRosterHtmlLast) { convRosterHtmlLast = rosterHtml; panel.innerHTML = rosterHtml; }
       panel.hidden = !convRosterOpen;
-      const html = (typeof convOlderHtml === 'function' ? convOlderHtml(shownKeys) : '') +
+      const html = (typeof convOlderHtml === 'function' && !convDrawFrom(entries.length, conv) ? convOlderHtml(shownKeys) : '') +
         (entries.length
         // Same fallback the visibility filter above uses: a single-member thread's entries carry no
         // key, and the dock reads a bubble's key to know who wrote it — an unkeyed bubble has no
@@ -51392,9 +51640,56 @@ function studioCardHtml() {
     }
 
     function syncDeepLinks() {
-      const pick = typeof document === 'object' && document
-        ? document.getElementById('deepLinksPick') : null;
+      const doc = typeof document === 'object' && document ? document : null;
+      const pick = doc ? doc.getElementById('deepLinksPick') : null;
       if (pick) pick.value = deepLinksOn() ? 'on' : 'off';
+      const resume = doc ? doc.getElementById('resumePick') : null;
+      if (resume) resume.value = resumeOn() ? 'on' : 'off';
+    }
+
+    // Reopen where you left off: the screen, as the link hashFor writes, kept in localStorage so a
+    // page loaded with no fragment comes back to it. A refresh already carries the fragment; what
+    // does not is the home-screen app, which is launched on its manifest's start_url every time the
+    // phone has closed it, and the address bar switched off. Its own switch, because the two answer
+    // different questions: one is what the address bar shows, the other where the app opens. Per
+    // machine config, since storage_ns.js namespaces every key.
+    const RESUME_KEY = 'herdr_resume', RESUME_AT_KEY = 'herdr_resume_at';
+    let resumeSaved = null;
+    // Nothing is written before hashBoot has read the place: a render ahead of it is the landing
+    // page, and saving that would forget the place on every load.
+    let resumeBooted = false;
+
+    function resumeOn() {
+      try { return localStorage.getItem(RESUME_KEY) !== 'off'; }
+      catch (e) { return true; }
+    }
+
+    function setResume(on) {
+      try {
+        localStorage.setItem(RESUME_KEY, on ? 'on' : 'off');
+        // Off forgets the place too: a switch that left it stored would bring it back when turned
+        // on again, which is a screen from whenever the switch was last touched.
+        if (!on) localStorage.removeItem(RESUME_AT_KEY);
+      } catch (e) { /* private mode: nothing kept anyway */ }
+      resumeSaved = null;
+      syncDeepLinks();
+      hashSync();
+    }
+
+    // Written only when it moved: hashSync runs on every render.
+    function resumeSave(want) {
+      if (!resumeBooted || !resumeOn() || want === resumeSaved) return;
+      resumeSaved = want;
+      try {
+        if (want) localStorage.setItem(RESUME_AT_KEY, want);
+        else localStorage.removeItem(RESUME_AT_KEY);
+      } catch (e) { /* private mode: this session only */ }
+    }
+
+    function resumeAt() {
+      if (!resumeOn()) return '';
+      try { return localStorage.getItem(RESUME_AT_KEY) || ''; }
+      catch (e) { return ''; }
     }
 
     // The last hash this file wrote or acted on. A traversal between two entries that differ only
@@ -51501,15 +51796,32 @@ function studioCardHtml() {
     // again on the snapshots that follow. Most destinations cannot be resolved before one:
     // an agent id names a pane the relay has not reported, and every landing section is empty.
     function hashBoot() {
-      const at = typeof location === 'object' && location ? location.hash : '';
+      let at = typeof location === 'object' && location ? location.hash : '';
+      let quiet = false;
+      // No fragment: where this browser last was, put into the address bar so that from here on
+      // it is exactly a reload of that link. A link somebody followed in always wins over it.
+      const own = typeof PHONE_ROOM === 'undefined' || PHONE_ROOM === null;
+      if (!at && own && typeof history === 'object' && history && history.replaceState) {
+        at = resumeAt();
+        if (at) {
+          history.replaceState(history.state, '', location.pathname + location.search + at);
+          quiet = true;
+        }
+      }
+      resumeBooted = true;
       hashLast = at;
-      if (at) hashArrive(at);
+      if (at) hashArrive(at, quiet);
     }
 
     // Somebody arriving at a destination: the document loaded on one, or a link pasted into the
     // page that is already open. Opened if it can be, held for the next snapshots if it cannot.
-    function hashArrive(at) {
+    // Quiet when the link is the place this browser was last: a pane that has since exited is
+    // nothing the reader asked for, so it falls back to the list without a toast.
+    let hashQuiet = false;
+
+    function hashArrive(at, quiet) {
       hashTries = 0;
+      hashQuiet = !!quiet;
       hashPending = hashOpen(at) ? '' : at;
       hashHold(!!hashPending);
     }
@@ -51543,7 +51855,7 @@ function studioCardHtml() {
       if (++hashTries < HASH_TRIES) return;
       hashPending = '';
       hashHold(false);
-      if (typeof showToast === 'function') showToast('Nothing open matches that link');
+      if (!hashQuiet && typeof showToast === 'function') showToast('Nothing open matches that link');
     }
 
     function hashSync() {
@@ -51570,6 +51882,10 @@ function studioCardHtml() {
         hashArrive(location.hash);
         return;
       }
+      // Kept before the switch below: the place is remembered whether or not the address bar
+      // shows it.
+      const want = hashFor();
+      resumeSave(want);
       // Switched off. Not merely "stop writing": a link followed while it is off leaves its own
       // fragment sitting in the address bar, and a refresh would then come back to it — which is
       // the half of this the switch exists to turn off. So the fragment comes off once the link
@@ -51581,7 +51897,6 @@ function studioCardHtml() {
         }
         return;
       }
-      const want = hashFor();
       hashLast = want;
       if (location.hash === want) return;
       // The state object is carried over untouched: this says where the walk's current entry is,
