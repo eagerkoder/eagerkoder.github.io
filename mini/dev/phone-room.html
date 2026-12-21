@@ -41,7 +41,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-20 11:18 9979add5">
+  <meta name="app-built" content="2026-12-20 17:56 83a32184">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -26675,12 +26675,13 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
 //
 // A drag is the dial however long the finger rests first. To move the button, hold still until
 // its ring turns orange and let go; the next drag moves it, and a tap cancels. Its place is kept
-// per device as the other bubbles' are. With a mouse a click peeks at the value. A finger is held
-// to a stricter standard, because a thumb brushing the button on its way across the thread was
-// opening the wheel and changing the size: a touch shows nothing until it has travelled
-// TEXT_DIAL_TOUCH_DEAD_PX, that travel is not counted, a flick (moving that far within
-// TEXT_DIAL_FLICK_MS of landing) is ignored to its end, and a tap shows nothing. The mouse wheel over it
-// and the arrow keys step it. On the desktop a right-click offers Reset and Hide; Settings has the
+// per device as the other bubbles' are. A tap or click opens the wheel and leaves it open: tap a
+// number on it to take that size, tap the button or anywhere else to close it. A finger shows
+// nothing on landing and its drag engages only after TEXT_DIAL_TOUCH_DEAD_PX, which is not
+// counted, so a thumb brushing the button does not change the size; one that moved further than
+// a tap's slop but short of that does nothing at all. (A rule that ignored a finger
+// reaching that distance quickly also ignored every ordinary drag on a real phone, and was
+// removed.) The mouse wheel over it and the arrow keys step it. On the desktop a right-click offers Reset and Hide; Settings has the
 // switch on both pages. On the phone it shows only while a thread is on screen.
 //
 // A framed page (the General's panel, a remote room) draws no dial, but follows a change made in
@@ -26692,7 +26693,6 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
     const TEXT_DIAL_STEP_PX = 14;   // finger travel per 1px of text: a full 6–24 sweep is ~250px
     const TEXT_DIAL_HOLD_MS = 600;  // a still press this long, then let go, arms a move
     const TEXT_DIAL_TOUCH_DEAD_PX = 12;  // a finger's travel before the dial engages, not counted
-    const TEXT_DIAL_FLICK_MS = 120;      // a finger that is that far this soon is passing, not dialing
 
     function textDialPrefs() {
       try {
@@ -26773,20 +26773,24 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       .text-dial.moving .text-dial-btn { cursor: grab; transform: scale(1.12); }
       .text-dial.holding .text-dial-wheel, .text-dial.moving .text-dial-wheel { opacity: 0; }
       .text-dial-btn:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
-      .text-dial-wheel { position: absolute; top: 50%; width: 64px; height: 150px; margin-top: -75px;
+      .text-dial-wheel { position: absolute; top: 50%; width: 64px; height: 170px; margin-top: -85px;
         border-radius: 32px; background: var(--surface); border: 1px solid var(--border);
         box-shadow: 0 6px 24px rgba(0,0,0,.4); overflow: hidden; pointer-events: none;
         opacity: 0; transition: opacity .15s; display: flex; flex-direction: column;
         align-items: center; justify-content: center; }
       .text-dial-wheel.right { left: 54px; }
       .text-dial-wheel.left { right: 54px; }
-      .text-dial.dial .text-dial-wheel, .text-dial.peek .text-dial-wheel { opacity: 1; }
-      .text-dial-wheel span { height: 26px; line-height: 26px; font-variant-numeric: tabular-nums;
+      .text-dial.dial .text-dial-wheel, .text-dial.peek .text-dial-wheel, .text-dial.open .text-dial-wheel { opacity: 1; }
+      .text-dial.open .text-dial-wheel { pointer-events: auto; }
+      .text-dial.open .text-dial-btn { border-color: var(--blue); opacity: 1; }
+      .text-dial.open .text-dial-wheel span:not(:empty) { cursor: pointer; }
+      .text-dial.open .text-dial-wheel::before, .text-dial.open .text-dial-wheel::after { height: 18px; }
+      .text-dial-wheel span { height: 30px; line-height: 30px; width: 100%; text-align: center; font-variant-numeric: tabular-nums;
         color: var(--muted); font-size: 12px; }
       .text-dial-wheel span.n1 { opacity: .7; font-size: 13px; }
       .text-dial-wheel span.n2 { opacity: .35; }
       .text-dial-wheel span.cur { color: var(--text); font-size: 20px; font-weight: 700;
-        height: 34px; line-height: 34px; width: 100%; text-align: center;
+        height: 38px; line-height: 38px;
         border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
       .text-dial-wheel::before, .text-dial-wheel::after { content: ''; position: absolute; left: 0; right: 0;
         height: 40px; pointer-events: none; }
@@ -26822,7 +26826,7 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       if (!wheel) return;
       wheel.innerHTML = [2, 1, 0, -1, -2].map(d => {
         const n = v + d, cls = d === 0 ? 'cur' : 'n' + Math.abs(d);
-        return `<span class="${cls}">${n >= TEXT_DIAL_MIN && n <= TEXT_DIAL_MAX ? n : ''}</span>`;
+        return `<span class="${cls}" data-v="${n}">${n >= TEXT_DIAL_MIN && n <= TEXT_DIAL_MAX ? n : ''}</span>`;
       }).join('');
     }
 
@@ -26857,6 +26861,14 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       if (el) el.classList.toggle('moving', textDialMoveArmed);
     }
 
+    // A tap leaves the wheel open as a picker; a press anywhere outside the dial closes it.
+    function textDialOpen(on) {
+      const el = document.getElementById('textDial');
+      if (!el) return;
+      if (on) { textDialSide(el); clearTimeout(textDialPeekTimer); el.classList.remove('peek'); }
+      el.classList.toggle('open', !!on);
+    }
+
     function textDialBind(el) {
       const btn = el.querySelector('#textDialBtn');
       let from = null, hold = 0;
@@ -26867,7 +26879,7 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
         const r = el.getBoundingClientRect();
         const touch = e.pointerType !== 'mouse';
         from = {id: e.pointerId, x: e.clientX, y: e.clientY, left: r.left, top: r.top, v: textDialGet(),
-          mode: textDialMoveArmed ? 'move' : null, held: false, touch, at: Date.now(),
+          mode: textDialMoveArmed ? 'move' : null, held: false, touch, far: 0,
           dead: touch ? TEXT_DIAL_TOUCH_DEAD_PX : 0};
         try { btn.setPointerCapture(e.pointerId); } catch (err) { /* a pointer the page did not see */ }
         if (from.mode) return;
@@ -26885,14 +26897,13 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
         if (!from || from.id !== e.pointerId) return;
         const dx = e.clientX - from.x, dy = e.clientY - from.y;
         if (!from.mode) {
-          if (Math.abs(dx) + Math.abs(dy) < Math.max(RECENT_FLOAT_SLOP, from.dead)) return;
+          from.far = Math.max(from.far, Math.abs(dx) + Math.abs(dy));
+          if (from.far < Math.max(RECENT_FLOAT_SLOP, from.dead)) return;
           clearTimeout(hold);
           el.classList.remove('holding');
-          if (from.touch && Date.now() - from.at < TEXT_DIAL_FLICK_MS) { from.mode = 'flick'; return; }
           from.mode = 'dial';
           el.classList.add('dial');
         }
-        if (from.mode === 'flick') return;
         if (from.mode === 'dial') {
           const t = dx - dy;
           textDialSet(from.v + Math.sign(t) * Math.max(0, Math.abs(t) - from.dead) / TEXT_DIAL_STEP_PX);
@@ -26917,11 +26928,20 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
         if (was.mode) return;                                           // a dial drag
         if (was.held) { textDialArmMove(true); return; }                // held and let go: arm the move
         if (textDialMoveArmed) { textDialArmMove(false); return; }      // a tap disarms
-        if (!was.touch) textDialPeek();                                 // a finger's tap shows nothing
+        if (was.far >= RECENT_FLOAT_SLOP) return;                       // a brush, not a tap
+        textDialOpen(!el.classList.contains('open'));                   // a tap opens or closes the picker
       };
       btn.addEventListener('pointerup', end);
       btn.addEventListener('pointercancel', end);
       btn.addEventListener('lostpointercapture', end);
+      el.querySelector('#textDialWheel').addEventListener('click', e => {
+        const n = parseInt(e.target.dataset && e.target.dataset.v, 10);
+        if (!Number.isFinite(n) || !e.target.textContent) return;
+        textDialSet(n);
+      });
+      document.addEventListener('pointerdown', e => {
+        if (el.classList.contains('open') && !el.contains(e.target)) textDialOpen(false);
+      }, true);
       btn.addEventListener('wheel', e => {
         e.preventDefault();
         if (!e.deltaY) return;
@@ -26929,6 +26949,7 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
         textDialPeek();
       }, {passive: false});
       btn.addEventListener('keydown', e => {
+        if (e.key === 'Escape') { textDialOpen(false); return; }
         const step = {ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1}[e.key];
         if (!step) return;
         e.preventDefault();
@@ -26963,7 +26984,7 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       if (box) box.checked = !textDialPrefs().hidden;
       const show = textDialShown();
       el.classList.toggle('on', show);
-      if (!show) return;
+      if (!show) { el.classList.remove('open'); return; }
       textDialAria();
       textDialPlace(el);
     }
