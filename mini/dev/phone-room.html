@@ -41,7 +41,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-20 17:56 83a32184">
+  <meta name="app-built" content="2026-12-20 17:59 ec516c2a">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -26824,10 +26824,12 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       btn.setAttribute('aria-valuetext', v + ' pixels');
       const wheel = document.getElementById('textDialWheel');
       if (!wheel) return;
-      wheel.innerHTML = [2, 1, 0, -1, -2].map(d => {
+      const html = [2, 1, 0, -1, -2].map(d => {
         const n = v + d, cls = d === 0 ? 'cur' : 'n' + Math.abs(d);
         return `<span class="${cls}" data-v="${n}">${n >= TEXT_DIAL_MIN && n <= TEXT_DIAL_MAX ? n : ''}</span>`;
       }).join('');
+      // Keep a pressed number alive through a snapshot, until its click arrives.
+      if (wheel.innerHTML !== html) wheel.innerHTML = html;
     }
 
     let textDialPeekTimer = 0;
@@ -26942,6 +26944,12 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       document.addEventListener('pointerdown', e => {
         if (el.classList.contains('open') && !el.contains(e.target)) textDialOpen(false);
       }, true);
+      document.addEventListener('keydown', e => {
+        if (e.defaultPrevented || e.key !== 'Escape' || !el.classList.contains('open')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        textDialOpen(false);
+      }, true);
       btn.addEventListener('wheel', e => {
         e.preventDefault();
         if (!e.deltaY) return;
@@ -26949,7 +26957,6 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
         textDialPeek();
       }, {passive: false});
       btn.addEventListener('keydown', e => {
-        if (e.key === 'Escape') { textDialOpen(false); return; }
         const step = {ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1}[e.key];
         if (!step) return;
         e.preventDefault();
