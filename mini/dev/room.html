@@ -37,7 +37,7 @@
   <meta name="theme-color" content="#1a1d22">
   <!-- Stamped by scripts/build.py, exactly as index.html's are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-22 23:42 19599403">
+  <meta name="app-built" content="2026-12-22 23:50 ad73eed8">
   <script>
     // A storage namespace for this page, from `?ns=<name>`: another machine's room opened here
     // through this relay (`remote_rooms.js`) is this same app at this same origin, talking to that
@@ -3289,15 +3289,20 @@
     .qv-meta, .qv-hint { color: var(--muted); font-size: 0.75rem; flex: none; }
     .qv-body { flex: 1; min-height: 0; overflow: auto; padding: 6px 10px; background: var(--term-bg); }
     .qv-body .desk-term { font-size: var(--qv-size, 13px); }
-    /* The edge grips (qvBindGrip): a strip down each side that widens the dialog. */
-    .qv-grip { position: absolute; top: 0; bottom: 0; width: 8px; cursor: ew-resize; z-index: 2;
+    /* The width grips (deskSheetGrips, desktop_live_term.js) of the quick view and the live
+       terminal: a strip down each side edge. The modal dialog is already positioned; the
+       terminal's sheet sits in a grid and needs it. */
+    #deskLiveTerm .desk-sheet { position: relative; max-width: 96vw; }
+    .sheet-grip { position: absolute; top: 0; bottom: 0; width: 8px; cursor: ew-resize; z-index: 2;
       touch-action: none; }
-    .qv-grip.left { left: 0; }
-    .qv-grip.right { right: 0; }
-    .qv-grip.left:hover, .qv-grip.left:active { box-shadow: inset 2px 0 var(--accent); }
-    .qv-grip.right:hover, .qv-grip.right:active { box-shadow: inset -2px 0 var(--accent); }
+    .sheet-grip.left { left: 0; }
+    .sheet-grip.right { right: 0; }
+    .sheet-grip.left:hover, .sheet-grip.left:active { box-shadow: inset 2px 0 var(--accent); }
+    .sheet-grip.right:hover, .sheet-grip.right:active { box-shadow: inset -2px 0 var(--accent); }
     .qv-input { flex: none; margin: 0; border: 0; border-top: 1px solid var(--border); resize: none;
-      padding: 10px 12px; background: var(--bg); color: var(--text); font: 13px/1.4 var(--mono); outline: none; }
+      padding: 10px 12px; background: var(--bg); color: var(--text); font: 13px/1.4 var(--mono); outline: none;
+      /* A block caret, as the columns' composers draw theirs; a bar where caret-shape is unknown. */
+      caret-shape: block; }
     .lterm-tabs { display: flex; gap: 4px; flex: 1; min-width: 0; overflow-x: auto;
       scrollbar-width: none; }
     .lterm-tab { display: flex; align-items: center; flex: none; border-radius: 6px;
@@ -10654,8 +10659,6 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       </div>
       <div class="qv-body" id="qvBody"></div>
       <textarea id="qvInput" class="qv-input" rows="2" spellcheck="false" aria-label="Message the agent shown"></textarea>
-      <div class="qv-grip left" id="qvGripL" title="Drag to resize · double-click resets" aria-hidden="true"></div>
-      <div class="qv-grip right" id="qvGripR" title="Drag to resize · double-click resets" aria-hidden="true"></div>
     </dialog>
     <aside class="mock-sidebar">
       <!-- The launcher, above both lists. The mobile page puts its tiles above the sections for a
@@ -45012,7 +45015,8 @@ convApplyTint();
       try { p = JSON.parse(localStorage.getItem(LTERM_PREFS_KEY)); } catch (e) { /* none yet */ }
       p = p && typeof p === 'object' ? p : {};
       const size = Number.isInteger(p.size) ? Math.min(LTERM_SIZE_MAX, Math.max(LTERM_SIZE_MIN, p.size)) : LTERM_SIZE;
-      return {follow: p.follow !== false, font: typeof p.font === 'string' ? p.font.trim() : '', size};
+      const width = Number.isFinite(p.width) && p.width > 0 ? p.width : null;
+      return {follow: p.follow !== false, font: typeof p.font === 'string' ? p.font.trim() : '', size, width};
     }
 
     function ltermSavePrefs(prefs) {
@@ -45044,7 +45048,58 @@ convApplyTint();
       up.title = `Larger text (${size}px)`;
     }
 
+    // --- width grips, shared with the pane quick view ---
+    //
+    // A grip down each side edge of a centred sheet. Dragging one widens or narrows the sheet by
+    // twice the travel, so the edge follows the pointer while the sheet stays centred; a double
+    // click goes back to the sheet's own width. `keep(w)` stores the width (null for the sheet's
+    // own) and `done()` runs after either.
+    const DESK_SHEET_MIN_W = 420;
+
+    function deskSheetWidth(sheet, w) {
+      const max = Math.floor(window.innerWidth * 0.96);
+      sheet.style.width = w ? Math.max(DESK_SHEET_MIN_W, Math.min(max, w)) + 'px' : '';
+    }
+
+    function deskSheetGrips(sheet, keep, done) {
+      for (const side of [-1, 1]) {
+        const grip = document.createElement('div');
+        grip.className = 'sheet-grip ' + (side < 0 ? 'left' : 'right');
+        grip.title = 'Drag to resize · double-click resets';
+        grip.setAttribute('aria-hidden', 'true');
+        grip.addEventListener('pointerdown', e => {
+          if (e.button !== 0) return;
+          e.preventDefault();
+          grip.setPointerCapture(e.pointerId);
+          const x0 = e.clientX, w0 = sheet.getBoundingClientRect().width;
+          // Only the pointer that took the grip moves it, and losing capture ends the drag as a
+          // release does, so no handler is left behind to follow a hover.
+          const move = ev => {
+            if (ev.pointerId === e.pointerId) deskSheetWidth(sheet, w0 + 2 * side * (ev.clientX - x0));
+          };
+          const up = ev => {
+            if (ev.pointerId !== e.pointerId) return;
+            for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) grip.removeEventListener(t, up);
+            grip.removeEventListener('pointermove', move);
+            // Closed mid-drag (Esc): nothing to keep and nowhere to put the focus.
+            if (!sheet.getClientRects().length) return;
+            keep(Math.round(sheet.getBoundingClientRect().width));
+            done();
+          };
+          grip.addEventListener('pointermove', move);
+          for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) grip.addEventListener(t, up);
+        });
+        grip.addEventListener('dblclick', () => {
+          keep(null);
+          deskSheetWidth(sheet, null);
+          done();
+        });
+        sheet.appendChild(grip);
+      }
+    }
+
     function ltermBox() { return document.getElementById('deskLiveTerm'); }
+    function ltermSheet() { return ltermBox().querySelector('.desk-sheet'); }
 
     function ltermShown() {
       const box = ltermBox();
@@ -45280,6 +45335,7 @@ convApplyTint();
       }
       // Shells of another relay belong to the address they were opened on.
       for (const t of ltermTabs.filter(x => x.base !== wsBase)) ltermClose(t);
+      deskSheetWidth(ltermSheet(), ltermPrefs().width);
       box.hidden = false;
       ltermInert = [...document.body.children].filter(el => el !== box && !el.inert
         && el.tagName !== 'SCRIPT');
@@ -45364,6 +45420,9 @@ convApplyTint();
       ltermRenderSize();
       const btn = document.getElementById('deskLiveTermOpen');
       if (btn) btn.addEventListener('click', ltermToggle);
+      // The body's ResizeObserver below refits the shell as the grips change the width.
+      deskSheetGrips(ltermSheet(), width => ltermSavePrefs({...ltermPrefs(), width}),
+        () => { if (ltermActive) ltermActive.term.focus(); });
       ltermResize = new ResizeObserver(() => ltermFit(ltermActive));
       ltermResize.observe(document.getElementById('ltermBody'));
       // The theme is a data-theme attribute on the root; each terminal follows it.
@@ -45530,7 +45589,7 @@ convApplyTint();
         if (typeof deskCmdIsOpen === 'function' && deskCmdIsOpen()) deskCmdClose();
         qvAt = 0;
         qvRenderSet();
-        qvRenderWidth();
+        deskSheetWidth(box, qvPrefs().width);
         box.showModal();
         qvTimer = setInterval(qvRead, 1000);
         qvShowAt(dir > 0 || qvList[0] === qvCurrent() ? 0 : -1);
@@ -45583,44 +45642,6 @@ convApplyTint();
       up.title = `Larger text (${size}px)`;
     }
 
-    // The width the edge grips set, kept in this browser; the height stays the sheet's.
-    const QV_MIN_W = 420;
-    function qvMaxW() { return Math.floor(window.innerWidth * 0.96); }
-    function qvRenderWidth() {
-      const w = qvPrefs().width;
-      qvBox().style.width = w ? Math.max(QV_MIN_W, Math.min(qvMaxW(), w)) + 'px' : '';
-    }
-
-    // A grip on either edge widens the centred dialog symmetrically, so the edge follows the
-    // pointer. A double click goes back to the sheet's own width.
-    function qvBindGrip(grip, side) {
-      grip.addEventListener('pointerdown', e => {
-        if (e.button !== 0) return;
-        e.preventDefault();
-        grip.setPointerCapture(e.pointerId);
-        const box = qvBox();
-        const x0 = e.clientX, w0 = box.getBoundingClientRect().width;
-        const move = ev => {
-          const w = Math.max(QV_MIN_W, Math.min(qvMaxW(), w0 + 2 * side * (ev.clientX - x0)));
-          box.style.width = w + 'px';
-        };
-        const up = () => {
-          grip.removeEventListener('pointermove', move);
-          grip.removeEventListener('pointerup', up);
-          grip.removeEventListener('pointercancel', up);
-          qvSavePrefs({...qvPrefs(), width: Math.round(box.getBoundingClientRect().width)});
-          document.getElementById('qvInput').focus();
-        };
-        grip.addEventListener('pointermove', move);
-        grip.addEventListener('pointerup', up);
-        grip.addEventListener('pointercancel', up);
-      });
-      grip.addEventListener('dblclick', () => {
-        qvSavePrefs({...qvPrefs(), width: null});
-        qvRenderWidth();
-      });
-    }
-
     function qvSend() {
       const input = document.getElementById('qvInput');
       const pane = qvPane();
@@ -45671,8 +45692,8 @@ convApplyTint();
       document.getElementById('qvHide').addEventListener('click', () => box.close());
       document.getElementById('qvBack').addEventListener('click', () => qvStep(-1));
       document.getElementById('qvNext').addEventListener('click', () => qvStep(1));
-      qvBindGrip(document.getElementById('qvGripL'), -1);
-      qvBindGrip(document.getElementById('qvGripR'), 1);
+      deskSheetGrips(box, width => qvSavePrefs({...qvPrefs(), width}),
+        () => document.getElementById('qvInput').focus());
       const set = document.getElementById('qvSet');
       box.addEventListener('pointerdown', e => { if (set.open && !set.contains(e.target)) set.open = false; });
       document.getElementById('qvOthers').addEventListener('change', e => {
