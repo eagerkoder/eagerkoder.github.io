@@ -11,7 +11,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-20 10:50 f69b3b6b">
+  <meta name="app-built" content="2026-12-22 23:55 895a9eef">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -247,16 +247,22 @@
       // Sluggishness, measured: a one-second timer that fires late means the main thread was busy
       // for that long, whatever kept it busy. Only while visible (a hidden page's timers are
       // throttled on purpose), and the clock restarts on return so the time away is not a stall.
-      let tick = performance.now();
+      // iOS runs the overdue timer *before* it delivers the visibilitychange that says the page is
+      // back, with visibilityState already 'visible', so every return from the background was
+      // logged as a stall of the whole time away. `away` is set on the way out and cleared only by
+      // the event on the way back, so that first timer is skipped whatever the state says.
+      let tick = performance.now(), away = document.hidden;
       setInterval(() => {
         const now = performance.now();
         const late = now - tick - 1000;
         tick = now;
-        if (late > 250 && document.visibilityState === 'visible') {
+        if (late > 250 && !away && document.visibilityState === 'visible') {
           diagNote('lag', {ms: Math.round(late), view: diagView(), dom: document.getElementsByTagName('*').length});
         }
       }, 1000);
-      document.addEventListener('visibilitychange', () => { tick = performance.now(); });
+      document.addEventListener('visibilitychange', () => { tick = performance.now(); away = document.hidden; });
+      window.addEventListener('pagehide', () => { away = true; });
+      window.addEventListener('pageshow', () => { tick = performance.now(); away = document.hidden; });
       // And the tasks themselves, where the browser reports them (Chrome; Safari does not).
       try {
         new PerformanceObserver(list => {
@@ -21565,10 +21571,11 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       };
       // Re-announcing the push subscription here rather than only at subscribe time is what makes
       // it survive the socket being down at the wrong moment — on a phone that is most of the time.
-      let opened = false;
+      let opened = false, openedAt = 0;
       socket.onopen = () => {
         if (ws !== socket) return;
         opened = true;
+        openedAt = Date.now();
         if (typeof diagNote === 'function') diagNote('ws', {state: 'open'});
         if (typeof beaconOpened === 'function') beaconOpened();
         setStatus('connected');
@@ -21602,7 +21609,16 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
         setStatus('disconnected');
         // A relay that refused this page will refuse it again in three seconds; only a reload
         // brings a page it will talk to.
-        if (!wsOutdated) setTimeout(connect, 3000);
+        // A socket that was up and dropped is retried at once, the first time: iOS reports the
+        // drop of a socket it killed in the background only when the page is back on screen, and
+        // three seconds of "disconnected" on every return to the app was most of what the phone
+        // felt slow at. A relay that is really down fails that try, which has not opened, and from
+        // then on it is every three seconds as before. Only for a socket that stayed up a while:
+        // one a relay accepts and then closes straight away would otherwise be a tight loop.
+        const lived = opened && Date.now() - openedAt > 5000;
+        if (!wsOutdated) setTimeout(() => {
+          if (ws === socket && !wsOutdated) connect();
+        }, lived && !document.hidden ? 0 : 3000);
         // Never reached the address this page holds: the tunnel may have moved while it was away.
         if (!opened && typeof beaconFind === 'function') beaconFind();
       };
@@ -21610,7 +21626,13 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       socket.onmessage = (e) => {
         if (ws !== socket) return;
         noteBandwidth('received', e.data);
-        const msg = JSON.parse(e.data);
+        // A frame cut short as iOS killed the socket under it arrived here unparseable, and threw.
+        let msg;
+        try { msg = JSON.parse(e.data); }
+        catch (err) {
+          if (typeof diagNote === 'function') diagNote('ws', {state: 'bad_frame', chars: String(e.data).length});
+          return;
+        }
         if (msg.type === 'pane_content') notePaneBandwidth(msg.pane_id, 'received', e.data);
         if (msg.type === 'diag_request') {
           if (typeof diagReport === 'function') diagReport(msg.id, socket);
@@ -26623,8 +26645,13 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
 //
 // A drag is the dial however long the finger rests first. To move the button, hold still until
 // its ring turns orange and let go; the next drag moves it, and a tap cancels. Its place is kept
-// per device as the other bubbles' are. A tap peeks at the value. The mouse wheel over it
-// and the arrow keys step it. On the desktop a right-click offers Reset and Hide; Settings has the
+// per device as the other bubbles' are. A tap or click opens the wheel and leaves it open: tap a
+// number on it to take that size, tap the button or anywhere else to close it. A finger shows
+// nothing on landing and its drag engages only after TEXT_DIAL_TOUCH_DEAD_PX, which is not
+// counted, so a thumb brushing the button does not change the size; one that moved further than
+// a tap's slop but short of that does nothing at all. (A rule that ignored a finger
+// reaching that distance quickly also ignored every ordinary drag on a real phone, and was
+// removed.) The mouse wheel over it and the arrow keys step it. On the desktop a right-click offers Reset and Hide; Settings has the
 // switch on both pages. On the phone it shows only while a thread is on screen.
 //
 // A framed page (the General's panel, a remote room) draws no dial, but follows a change made in
@@ -26635,6 +26662,7 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
     const TEXT_DIAL_MIN = 6, TEXT_DIAL_MAX = 24;
     const TEXT_DIAL_STEP_PX = 14;   // finger travel per 1px of text: a full 6–24 sweep is ~250px
     const TEXT_DIAL_HOLD_MS = 600;  // a still press this long, then let go, arms a move
+    const TEXT_DIAL_TOUCH_DEAD_PX = 12;  // a finger's travel before the dial engages, not counted
 
     function textDialPrefs() {
       try {
@@ -26715,20 +26743,24 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       .text-dial.moving .text-dial-btn { cursor: grab; transform: scale(1.12); }
       .text-dial.holding .text-dial-wheel, .text-dial.moving .text-dial-wheel { opacity: 0; }
       .text-dial-btn:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
-      .text-dial-wheel { position: absolute; top: 50%; width: 64px; height: 150px; margin-top: -75px;
+      .text-dial-wheel { position: absolute; top: 50%; width: 64px; height: 170px; margin-top: -85px;
         border-radius: 32px; background: var(--surface); border: 1px solid var(--border);
         box-shadow: 0 6px 24px rgba(0,0,0,.4); overflow: hidden; pointer-events: none;
         opacity: 0; transition: opacity .15s; display: flex; flex-direction: column;
         align-items: center; justify-content: center; }
       .text-dial-wheel.right { left: 54px; }
       .text-dial-wheel.left { right: 54px; }
-      .text-dial.dial .text-dial-wheel, .text-dial.peek .text-dial-wheel { opacity: 1; }
-      .text-dial-wheel span { height: 26px; line-height: 26px; font-variant-numeric: tabular-nums;
+      .text-dial.dial .text-dial-wheel, .text-dial.peek .text-dial-wheel, .text-dial.open .text-dial-wheel { opacity: 1; }
+      .text-dial.open .text-dial-wheel { pointer-events: auto; }
+      .text-dial.open .text-dial-btn { border-color: var(--blue); opacity: 1; }
+      .text-dial.open .text-dial-wheel span:not(:empty) { cursor: pointer; }
+      .text-dial.open .text-dial-wheel::before, .text-dial.open .text-dial-wheel::after { height: 18px; }
+      .text-dial-wheel span { height: 30px; line-height: 30px; width: 100%; text-align: center; font-variant-numeric: tabular-nums;
         color: var(--muted); font-size: 12px; }
       .text-dial-wheel span.n1 { opacity: .7; font-size: 13px; }
       .text-dial-wheel span.n2 { opacity: .35; }
       .text-dial-wheel span.cur { color: var(--text); font-size: 20px; font-weight: 700;
-        height: 34px; line-height: 34px; width: 100%; text-align: center;
+        height: 38px; line-height: 38px;
         border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
       .text-dial-wheel::before, .text-dial-wheel::after { content: ''; position: absolute; left: 0; right: 0;
         height: 40px; pointer-events: none; }
@@ -26762,10 +26794,12 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       btn.setAttribute('aria-valuetext', v + ' pixels');
       const wheel = document.getElementById('textDialWheel');
       if (!wheel) return;
-      wheel.innerHTML = [2, 1, 0, -1, -2].map(d => {
+      const html = [2, 1, 0, -1, -2].map(d => {
         const n = v + d, cls = d === 0 ? 'cur' : 'n' + Math.abs(d);
-        return `<span class="${cls}">${n >= TEXT_DIAL_MIN && n <= TEXT_DIAL_MAX ? n : ''}</span>`;
+        return `<span class="${cls}" data-v="${n}">${n >= TEXT_DIAL_MIN && n <= TEXT_DIAL_MAX ? n : ''}</span>`;
       }).join('');
+      // Keep a pressed number alive through a snapshot, until its click arrives.
+      if (wheel.innerHTML !== html) wheel.innerHTML = html;
     }
 
     let textDialPeekTimer = 0;
@@ -26789,14 +26823,22 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
 
     // A drag is always the dial, however long the finger rested first: a thumb on glass rests
     // before it moves, and a hold that turned the drag into something else was the first thing
-    // tried on a phone. The wheel shows the moment the button is pressed, so the press reads as
-    // the dial being on. Moving the button is its own two-step gesture: hold still until the
-    // ring turns orange and let go, then the next drag moves it.
+    // tried on a phone. The wheel waits for a deliberate touch drag. Moving the button is its
+    // own two-step gesture: hold still until the ring turns orange and let go, then the next
+    // drag moves it.
     let textDialMoveArmed = false;
     function textDialArmMove(on) {
       textDialMoveArmed = !!on;
       const el = document.getElementById('textDial');
       if (el) el.classList.toggle('moving', textDialMoveArmed);
+    }
+
+    // A tap leaves the wheel open as a picker; a press anywhere outside the dial closes it.
+    function textDialOpen(on) {
+      const el = document.getElementById('textDial');
+      if (!el) return;
+      if (on) { textDialSide(el); clearTimeout(textDialPeekTimer); el.classList.remove('peek'); }
+      el.classList.toggle('open', !!on);
     }
 
     function textDialBind(el) {
@@ -26805,14 +26847,17 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       // iOS can still hand a vertical swipe to the thread behind a fixed button; the dial owns it.
       btn.addEventListener('touchmove', e => e.preventDefault(), {passive: false});
       btn.addEventListener('pointerdown', e => {
-        if (e.button !== 0) return;
+        if (e.button !== 0 || from) return;
         const r = el.getBoundingClientRect();
-        from = {x: e.clientX, y: e.clientY, left: r.left, top: r.top, v: textDialGet(),
-          mode: textDialMoveArmed ? 'move' : null, held: false};
-        btn.setPointerCapture(e.pointerId);
+        const touch = e.pointerType !== 'mouse';
+        from = {id: e.pointerId, x: e.clientX, y: e.clientY, left: r.left, top: r.top, v: textDialGet(),
+          mode: textDialMoveArmed ? 'move' : null, held: false, touch, far: 0,
+          dead: touch ? TEXT_DIAL_TOUCH_DEAD_PX : 0};
+        try { btn.setPointerCapture(e.pointerId); } catch (err) { /* a pointer the page did not see */ }
         if (from.mode) return;
         textDialSide(el);
-        el.classList.add('dial');
+        // A mouse press is meant; a finger landing may be passing, so its wheel waits for the drag.
+        if (!touch) el.classList.add('dial');
         hold = setTimeout(() => {
           if (!from || from.mode) return;
           from.held = true;
@@ -26821,16 +26866,19 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
         }, TEXT_DIAL_HOLD_MS);
       });
       btn.addEventListener('pointermove', e => {
-        if (!from) return;
+        if (!from || from.id !== e.pointerId) return;
         const dx = e.clientX - from.x, dy = e.clientY - from.y;
         if (!from.mode) {
-          if (Math.abs(dx) + Math.abs(dy) < RECENT_FLOAT_SLOP) return;
+          from.far = Math.max(from.far, Math.abs(dx) + Math.abs(dy));
+          if (from.far < Math.max(RECENT_FLOAT_SLOP, from.dead)) return;
           clearTimeout(hold);
-          from.mode = 'dial';
           el.classList.remove('holding');
+          from.mode = 'dial';
+          el.classList.add('dial');
         }
         if (from.mode === 'dial') {
-          textDialSet(from.v + (dx - dy) / TEXT_DIAL_STEP_PX);
+          const t = dx - dy;
+          textDialSet(from.v + Math.sign(t) * Math.max(0, Math.abs(t) - from.dead) / TEXT_DIAL_STEP_PX);
           return;
         }
         const room = recentFloatRoom();
@@ -26841,6 +26889,7 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
         textDialPlace(el);
       });
       const end = e => {
+        if (!from || from.id !== e.pointerId) return;
         clearTimeout(hold);
         const was = from;
         from = null;
@@ -26851,10 +26900,26 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
         if (was.mode) return;                                           // a dial drag
         if (was.held) { textDialArmMove(true); return; }                // held and let go: arm the move
         if (textDialMoveArmed) { textDialArmMove(false); return; }      // a tap disarms
-        textDialPeek();
+        if (was.far >= RECENT_FLOAT_SLOP) return;                       // a brush, not a tap
+        textDialOpen(!el.classList.contains('open'));                   // a tap opens or closes the picker
       };
       btn.addEventListener('pointerup', end);
       btn.addEventListener('pointercancel', end);
+      btn.addEventListener('lostpointercapture', end);
+      el.querySelector('#textDialWheel').addEventListener('click', e => {
+        const n = parseInt(e.target.dataset && e.target.dataset.v, 10);
+        if (!Number.isFinite(n) || !e.target.textContent) return;
+        textDialSet(n);
+      });
+      document.addEventListener('pointerdown', e => {
+        if (el.classList.contains('open') && !el.contains(e.target)) textDialOpen(false);
+      }, true);
+      document.addEventListener('keydown', e => {
+        if (e.defaultPrevented || e.key !== 'Escape' || !el.classList.contains('open')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        textDialOpen(false);
+      }, true);
       btn.addEventListener('wheel', e => {
         e.preventDefault();
         if (!e.deltaY) return;
@@ -26896,7 +26961,7 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       if (box) box.checked = !textDialPrefs().hidden;
       const show = textDialShown();
       el.classList.toggle('on', show);
-      if (!show) return;
+      if (!show) { el.classList.remove('open'); return; }
       textDialAria();
       textDialPlace(el);
     }
@@ -27864,8 +27929,8 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
     // stays free text, because model names move faster than any list in this app. Keyed by
     // harness, so a provider that carries a model variable at all gets the names for its CLI.
     const MODEL_SUGGESTIONS = {
-      claude: ['claude-opus-5-5', 'claude-fable-5-2', 'claude-fable-5-1', 'claude-sonnet-5-5',
-               'claude-haiku-5-5', 'claude-opus-5-5[1m]', 'claude-opus-5', 'claude-sonnet-5'],
+      claude: ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-fable-5-2',
+               'claude-fable-5-1', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-opus-5-5[1m]'],
     };
 
     // The two model fields, drawn only where they do something. A provider with no `model_var`
@@ -27891,7 +27956,7 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
         + ` value="${escapeHtml(d[key] || '')}" placeholder="${escapeHtml(placeholder)}"`
         + ` oninput="agentConfigType('${key}', this.value)"></label>`;
       return datalist
-        + (provider.has_model ? field('Model', 'model', list[0] || 'claude-opus-5') : '')
+        + (provider.has_model ? field('Model', 'model', list[0] || 'claude-opus-5-6') : '')
         + (provider.has_model_option
           ? field('Model option', 'model_option', list[1] || '') : '');
     }
@@ -65712,7 +65777,7 @@ function pvMount(root, io = PV_HTTP) {
     // Both pages load it and it builds its own markup, because the phone's sheets and a desktop
     // column share none.
     //
-    // What each harness takes, read off claude 2.1.319 and codex 0.177 on 2026-12-18:
+    // What each harness takes, read off claude 2.1.354 and codex 0.177 on 2026-12-21:
     //   claude  `/model <name>` and `/effort <level>`, two commands. Both also save the choice as
     //           claude's default for new sessions, which is claude's own rule and left alone.
     //   codex   `/model [<name>] [--reasoning=<level>]`, one command, this session only.
