@@ -37,7 +37,7 @@
   <meta name="theme-color" content="#1a1d22">
   <!-- Stamped by scripts/build.py, exactly as index.html's are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-23 14:53 841894c6">
+  <meta name="app-built" content="2026-12-23 14:54 68c8bf04">
   <script>
     // A storage namespace for this page, from `?ns=<name>`: another machine's room opened here
     // through this relay (`remote_rooms.js`) is this same app at this same origin, talking to that
@@ -49611,10 +49611,12 @@ function pvMount(root, io = PV_HTTP) {
       .usage-dlg-head svg { width: 16px; height: 16px; flex: none; }
       .usage-dlg-title { flex: 1; font-weight: 600; }
       .usage-dlg-head kbd { font: inherit; font-size: 0.72rem; color: var(--muted); }
-      .usage-dlg-close { background: none; border: none; color: var(--muted); cursor: pointer;
+      .usage-dlg-close, .usage-dlg-refresh { background: none; border: none; color: var(--muted); cursor: pointer;
         min-width: 40px; min-height: 40px; border-radius: 4px; font-size: 22px; padding: 0; }
-      .usage-dlg-close:hover { color: var(--text); }
-      .usage-dlg-close:focus-visible { outline: 2px solid var(--blue); outline-offset: -3px; }
+      .usage-dlg-refresh { font-size: 18px; }
+      .usage-dlg-refresh:disabled { opacity: 0.4; cursor: default; }
+      .usage-dlg-close:hover, .usage-dlg-refresh:hover:not(:disabled) { color: var(--text); }
+      :is(.usage-dlg-close, .usage-dlg-refresh):focus-visible { outline: 2px solid var(--blue); outline-offset: -3px; }
       .usage-dlg-body { flex: 1; min-height: 0; overflow: auto; }
     `;
 
@@ -49638,9 +49640,17 @@ function pvMount(root, io = PV_HTTP) {
       dlg.innerHTML = '<div class="usage-dlg-head">' + usageSign(16)
         + '<span class="usage-dlg-title" id="usageDlgTitle">Usage</span>'
         + (typeof deskRenderAll === 'function' ? '<kbd>Alt+U</kbd>' : '')
+        // Refresh in the head, so it stays in reach however far the planner is scrolled.
+        + '<button type="button" class="usage-dlg-refresh" aria-label="Refresh usage" title="Refresh usage">↻</button>'
         + '<button type="button" class="usage-dlg-close" aria-label="Close usage">×</button></div>'
         + '<div class="usage-dlg-body"></div>';
       dlg.querySelector('.usage-dlg-close').addEventListener('click', () => dlg.close());
+      dlg.querySelector('.usage-dlg-refresh').addEventListener('click', async e => {
+        const btn = e.currentTarget;
+        if (btn.disabled || typeof pvFetch !== 'function') return;
+        btn.disabled = true;
+        try { await pvFetch(); } finally { btn.disabled = false; }
+      });
       dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
       // The phone's tab gets its root back, so the Usage tab still has its planner.
       dlg.addEventListener('close', () => {
