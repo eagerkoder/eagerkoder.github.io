@@ -37,7 +37,7 @@
   <meta name="theme-color" content="#1a1d22">
   <!-- Stamped by scripts/build.py, exactly as index.html's are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-23 11:32 ba57b2ff">
+  <meta name="app-built" content="2026-12-23 11:44 7b5df509">
   <script>
     // A storage namespace for this page, from `?ns=<name>`: another machine's room opened here
     // through this relay (`remote_rooms.js`) is this same app at this same origin, talking to that
@@ -3346,10 +3346,15 @@ option {
     .sheet-grip.right { right: 0; }
     .sheet-grip.left:hover, .sheet-grip.left:active { box-shadow: inset 2px 0 var(--accent); }
     .sheet-grip.right:hover, .sheet-grip.right:active { box-shadow: inset -2px 0 var(--accent); }
-    .qv-input { flex: none; margin: 0; border: 0; border-top: 1px solid var(--border); resize: none;
-      padding: 10px 12px; background: var(--bg); color: var(--text); font: 13px/1.4 var(--mono); outline: none;
-      /* A block caret, as the columns' composers draw theirs; a bar where caret-shape is unknown. */
-      caret-shape: block; }
+    /* The composer draws its block cursor the way a column's does (deskSyncGhost): a ghost copy of
+       the text behind a transparent caret. caret-shape: block was tried first and is drawn by too
+       few browsers. The ghost mirrors the field's box and font exactly, or the block drifts. */
+    .qv-field { flex: none; position: relative; border-top: 1px solid var(--border); background: var(--bg); }
+    .qv-input, .qv-field .conv-ghost { box-sizing: border-box; width: 100%; margin: 0; padding: 10px 12px;
+      font: 13px/1.4 var(--mono); white-space: pre-wrap; overflow-wrap: break-word; word-break: break-word; }
+    .qv-input { display: block; position: relative; z-index: 1; border: 0; resize: none; background: transparent;
+      color: var(--text); outline: none; caret-color: transparent; }
+    .qv-field.on .conv-ghost .cur { opacity: 0.85; }
     .lterm-tabs { display: flex; gap: 4px; flex: 1; min-width: 0; overflow-x: auto;
       scrollbar-width: none; }
     .lterm-tab { display: flex; align-items: center; flex: none; border-radius: 6px;
@@ -10706,7 +10711,11 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
         <button type="button" class="desk-sheet-x" id="qvHide" aria-label="Hide the quick view" title="Hide (Esc)">✕</button>
       </div>
       <div class="qv-body" id="qvBody"></div>
-      <textarea id="qvInput" class="qv-input" rows="2" spellcheck="false" aria-label="Message the agent shown"></textarea>
+      <div class="qv-field" id="qvField">
+        <div class="conv-ghost" data-role="ghost" aria-hidden="true"></div>
+        <textarea id="qvInput" class="qv-input" data-role="input" rows="2" spellcheck="false"
+          aria-label="Message the agent shown"></textarea>
+      </div>
     </dialog>
     <aside class="mock-sidebar">
       <!-- The launcher, above both lists. The mobile page puts its tiles above the sections for a
@@ -45620,6 +45629,7 @@ convApplyTint();
       const pane = qvPane();
       qvText = pane && typeof paneCacheGet === 'function' ? paneCacheGet(pane) : '';
       input.value = qvDrafts.get(qvList[qvAt]) || '';
+      qvSyncCaret();
       input.placeholder = pane ? `Message ${paneLabel(pane)}…  ⌘/Ctrl+Enter sends` : '';
       const body = document.getElementById('qvBody');
       body.innerHTML = '';
@@ -45693,6 +45703,11 @@ convApplyTint();
       up.title = `Larger text (${size}px)`;
     }
 
+    // The composer's block cursor, drawn on its ghost by the columns' deskSyncGhost.
+    function qvSyncCaret() {
+      if (typeof deskSyncGhost === 'function') deskSyncGhost(document.getElementById('qvField'));
+    }
+
     function qvSend() {
       const input = document.getElementById('qvInput');
       const pane = qvPane();
@@ -45700,6 +45715,7 @@ convApplyTint();
       if (!pane || !text) return;
       if (!sendTextTo(pane, text)) return;
       input.value = '';
+      qvSyncCaret();
       qvDrafts.delete(qvList[qvAt]);
       [400, 1200, 2500].forEach(ms => setTimeout(qvRead, ms));
     }
@@ -45764,6 +45780,11 @@ convApplyTint();
       document.getElementById('qvSmaller').addEventListener('click', () => { qvSetSize(qvPrefs().size - 1); input.focus(); });
       document.getElementById('qvBigger').addEventListener('click', () => { qvSetSize(qvPrefs().size + 1); input.focus(); });
       qvRenderSize();
+      // The block cursor follows the caret on every event that moves it, and a frame after each
+      // key, once the browser has moved it (desktop_composer.js says why keyup alone is not enough).
+      ['input', 'keyup', 'click', 'select', 'focus', 'blur', 'scroll'].forEach(ev =>
+        input.addEventListener(ev, qvSyncCaret));
+      input.addEventListener('keydown', () => requestAnimationFrame(qvSyncCaret));
       document.getElementById('qvInput').addEventListener('keydown', e => {
         if (enterAction(e, {enterSends: false, shell: false}) !== 'send') return;
         e.preventDefault();
