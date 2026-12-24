@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#1a1d22">
   <!-- Stamped by scripts/build.py, exactly as index.html's are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-24 07:35 169f7b63">
+  <meta name="app-built" content="2026-12-24 08:24 f407630e">
   <script>
     // A storage namespace for this page, from `?ns=<name>`: another machine's room opened here
     // through this relay (`remote_rooms.js`) is this same app at this same origin, talking to that
@@ -8726,6 +8726,7 @@ dialog#machSwitch::backdrop { background: rgb(0 0 0 / 0.45); }
 .planner h3 { font-size: 15px; margin: 0; display: flex; gap: 8px; align-items: baseline; }
 .planner h3 .h3-end { margin-left: auto; display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: flex-end; }
 .planner h3 .now-switch { font-weight: 600; border-color: var(--accent); }
+.planner h3 .restart-panes { font-weight: 400; }
 .planner h3 .auto-switch { font-weight: 400; }
 .planner main { padding: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; max-width: 1400px; margin: 0 auto; }
 .planner .muted { color: var(--muted); }
@@ -22028,7 +22029,7 @@ convApplyTint();
       else if (msg.type === 'notify_settings') {
         if (typeof notifyReceive === 'function') notifyReceive(msg);
       }
-      else if (msg.type === 'planner_usage' || msg.type === 'planner_run' || msg.type === 'planner_auto') {
+      else if (msg.type === 'planner_usage' || msg.type === 'planner_run' || msg.type === 'planner_restart' || msg.type === 'planner_auto') {
         if (typeof plannerReceive === 'function') plannerReceive(msg);
       }
       else if (msg.type === 'git_commits') {
@@ -48232,6 +48233,30 @@ function pvSwitchButton(doc, id, keyPrefix, cls, why, label) {
     : `<button class="${cls}" data-copy="${pvEsc(command)}" title="${why}Copy ${pvEsc(command)}">${label}: copy</button>`;
 }
 
+// Codex panes this relay started keep the login they started on; a switch moves only the daemon.
+// Restart panes brings each idle one back on its own session, on the login active now, and sends
+// continue to one that sat on a usage-limit stop. A busy pane is left alone.
+function pvRestartButton(provider) {
+  if (provider !== 'codex' || !pvCanRun() || !PV.io.restart) return '';
+  return `<button class="run restart-panes" data-restart="${provider}" data-arm-key="restart:${provider}" title="Press twice to restart every idle Codex pane this relay started on its own session, so it runs on the account active now. A pane stopped on the usage limit is sent continue; a busy pane is left alone.">↻ Restart panes</button>`;
+}
+
+async function pvRestart(btn) {
+  const status = pv$('runMsg');
+  btn.disabled = true;
+  status.textContent = 'restarting Codex panes…';
+  try {
+    const a = await PV.io.restart(btn.dataset.restart);
+    const left = (a.skipped || []).map(x => `${x.pane} (${x.why})`).join(', ');
+    status.textContent = !a.ok ? `Restart panes failed: ${a.error}`
+      : (a.restarting.length ? `restarting ${a.restarting.join(', ')}; a notification follows when done` : 'no idle Codex pane to restart')
+        + (left ? `; left alone: ${left}` : '');
+  } catch (e) {
+    status.textContent = `Restart panes failed: ${e.message}`;
+  }
+  btn.disabled = false;
+}
+
 const pvWarnSessions = doc => pvSetting('warnH', doc.provider) / pvF(doc);
 
 function pvRender() {
@@ -48275,7 +48300,7 @@ function pvRender() {
     };
     return `
     <section class="card prov-${doc.provider}">
-      <h3><span class="dot"></span>${PV_CMD[doc.provider].name}<span class="h3-end">${pvAutoSwitch(doc.provider)}${pvNowSwitch(doc, plan, now)}</span></h3>
+      <h3><span class="dot"></span>${PV_CMD[doc.provider].name}<span class="h3-end">${pvAutoSwitch(doc.provider)}${pvRestartButton(doc.provider)}${pvNowSwitch(doc, plan, now)}</span></h3>
       ${pvChips(doc, plan, room, now)}
       ${PV.sections.filter(([, on]) => on).map(([id]) => `<div class="sec sec-${id}">${parts[id]()}</div>`).join('')}
     </section>`;
@@ -48348,6 +48373,13 @@ const PV_HTTP = {
     const r = await fetch(`/api/planner-run?${q}`, {headers: {'X-Herdr-Planner': 'run'}, cache: 'no-store'});
     const a = await r.json().catch(() => ({}));
     return {ok: !!a.ok, error: a.error || `the relay answered ${r.status}`};
+  },
+  async restart(provider) {
+    const q = new URLSearchParams(location.search);
+    q.set('provider', provider);
+    const r = await fetch(`/api/planner-restart?${q}`, {headers: {'X-Herdr-Planner': 'run'}, cache: 'no-store'});
+    const a = await r.json().catch(() => ({}));
+    return {ok: !!a.ok, restarting: a.restarting || [], skipped: a.skipped || [], error: a.error || `the relay answered ${r.status}`};
   },
   // Auto switch: read with no argument, set with {provider, on, opts, zone, skip?}.
   async auto(set) {
@@ -48634,6 +48666,8 @@ function pvMount(root, io = PV_HTTP) {
     }
     const r = e.target.closest('[data-run]');
     if (r && !r.disabled) armButton(r, null, () => pvRun(r), r.dataset.armKey);
+    const rs = e.target.closest('[data-restart]');
+    if (rs && !rs.disabled) armButton(rs, null, () => pvRestart(rs), rs.dataset.armKey);
     const b = e.target.closest('[data-copy]');
     if (b) {
       navigator.clipboard?.writeText(b.dataset.copy).then(() => {
@@ -48741,6 +48775,12 @@ function pvMount(root, io = PV_HTTP) {
         if (!ws || ws.readyState !== 1) throw new Error('not connected to the relay');
         const a = await plannerAsk({type: 'planner_run', provider, account});
         return {ok: !!a.ok, error: a.error || 'the relay refused it'};
+      },
+      // Restart panes: never waits for the socket either.
+      restart: async provider => {
+        if (!ws || ws.readyState !== 1) throw new Error('not connected to the relay');
+        const a = await plannerAsk({type: 'planner_restart', provider});
+        return {ok: !!a.ok, restarting: a.restarting || [], skipped: a.skipped || [], error: a.error || 'the relay refused it'};
       },
       // Auto switch: read with no argument, set with {provider, on, opts, zone, skip?}. A set offline fails
       // rather than turning automation on minutes later.
