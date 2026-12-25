@@ -298,7 +298,7 @@
   <meta name="theme-color" content="#1a1b26">
   <!-- Stamped by scripts/build.py, exactly as the other two pages' are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-25 11:09 9a271030">
+  <meta name="app-built" content="2026-12-25 12:21 d2f75bee">
   <!-- Settings' background tint, before first paint; src/app_tint.css draws it. -->
   <script>
     try {
@@ -11526,8 +11526,9 @@ function convWebModeOf(conv) {
     // Whether there is a window back left to ask for, per member. Three ways to be finished, and
     // the button has to be able to tell all three from "not yet asked": the record said it had
     // nothing older, the member is at the ceiling, or this browser holds nothing to walk back from.
-    function convLiveCanLoadOlder(keys) {
-      if (!convLiveOn()) return false;
+    // `background` as convLiveFetch reads it: the desktop page, which has no live toggle to honour.
+    function convLiveCanLoadOlder(keys, background) {
+      if (!background && !convLiveOn()) return false;
       return (keys || []).some(aid => {
         const bucket = aid && convLiveCache.get(aid);
         if (!bucket || bucket.ended) return false;
@@ -11574,12 +11575,13 @@ function convWebModeOf(conv) {
     // bubble, so it belongs above the oldest bubble — which is also where the reader's eye already
     // is by the time they want it. Absent whenever there is nothing to press it for, and it says
     // which of the reasons that is: the ceiling and the bottom of the record are different answers.
-    function convOlderHtml(keys) {
-      if (!convLiveOn()) return '';
+    function convOlderHtml(keys, background) {
+      if (!background && !convLiveOn()) return '';
       if (!(keys || []).some(aid => (convLiveCache.get(aid) || {}).answered)) return '';
-      if (convLiveCanLoadOlder(keys)) {
+      if (convLiveCanLoadOlder(keys, background)) {
+        // The members on the button: a desktop column is one of five, and nothing else says whose.
         return '<div class="conv-older"><button class="conv-older-btn" ' +
-          'onclick="convLoadOlder(this)" ' +
+          `data-keys="${escapeHtml(JSON.stringify(keys || []))}" onclick="convLoadOlder(this)" ` +
           'title="Ask the relay for the window before the oldest message here">' +
           '↑ Load older</button></div>';
       }
@@ -11602,10 +11604,12 @@ function convWebModeOf(conv) {
     let convOlderAnchor = null;
 
     function convLoadOlder(btn) {
-      const box = btn && btn.closest ? btn.closest('.conv-thread, .conv-wrap, .term-wrap') : null;
+      const box = btn && btn.closest ? btn.closest('.conv-thread, .conv-wrap, .term-wrap, .desk-pane-body') : null;
       const scroller = box && box.classList.contains('conv-thread') ? box
         : (typeof hangConvBox === 'function' && box && box.id === 'convWrap' ? hangConvBox() : box);
-      const keys = convOlderKeys(box);
+      let keys = null;
+      try { keys = btn && btn.dataset && btn.dataset.keys ? JSON.parse(btn.dataset.keys) : null; } catch (e) { keys = null; }
+      if (!Array.isArray(keys)) keys = convOlderKeys(box);
       if (scroller) convOlderAnchor = {
         box: scroller, height: scroller.scrollHeight, at: Date.now(), pending: new Map(),
       };
@@ -11704,6 +11708,8 @@ function convWebModeOf(conv) {
         }
       }
 
+      convLiveBridge(msg, turns, answered);
+
       // Every agent the query named, whether it answered with rows or with silence. The relay
       // echoes the request back for exactly this: without it an empty answer is indistinguishable
       // from one that was never asked, and a quiet pane would never come up to date.
@@ -11724,7 +11730,8 @@ function convWebModeOf(conv) {
         // The record had nothing before what this browser already holds — so the reader is told the
         // walk is over rather than handed a button that does nothing, and the depth this ask
         // raised is not spent again on a question with no answer.
-        if (msg.until_id != null && !turns.length) bucket.ended = true;
+        // A gap fill (`since_id` as well, convLiveBridge) says nothing about the start of the record.
+        if (msg.until_id != null && msg.since_id == null && !turns.length) bucket.ended = true;
         // Written back only when what is kept moved. A quiet roster is asked every few seconds,
         // and an answer saying nothing new rewrote every bucket in it each time.
         if (bucket.syncedTo !== was[0] || bucket.ended !== was[1]) touched.add(aid);
@@ -11745,7 +11752,8 @@ function convWebModeOf(conv) {
       convLivePersist(touched);
       if (typeof convNoteLiveCounts === 'function') convNoteLiveCounts(convLiveAsked);
 
-      if (!convLiveOn()) return;
+      // The desktop page draws from the record whatever the phone's toggle says (desktop_conversation.js).
+      if (!convLiveOn() && typeof deskColumns === 'undefined') return;
       // `false`: an answer arriving is not the reader asking to be moved. Both views already follow
       // the newest message for anyone sitting at the bottom, and forcing it here dragged a reader
       // who had scrolled up back down every time the record was re-read — every five seconds.
@@ -11754,6 +11762,36 @@ function convWebModeOf(conv) {
       // After the bubbles are on screen, not before: the box has to have its new height for the
       // reader's place to be measurable at all. Both renders are async, so this waits on them.
       if (convOlderAnchor) Promise.all(drawn).then(convOlderRestore, convOlderRestore);
+    }
+
+    // A truncated answer is the newest rows, so rows this browser kept from before may not meet it:
+    // a page asleep while an agent wrote more than a window holds the old rows and the new ones with
+    // the middle missing, and Load older, which walks back from the oldest row held, would never
+    // ask for it. So the middle is asked for — after the newest kept row below the answer and
+    // before the answer's oldest — and an empty answer proves the two meet. A middle bigger than a
+    // window is not bridged: the rows below it are dropped, and Load older walks back through it.
+    function convLiveBridge(msg, turns, answered) {
+      const gap = typeof msg.ref === 'string' && msg.ref.startsWith('gap:') ? msg.ref.slice(4) : '';
+      if (gap) {
+        const bucket = convLiveCache.get(gap);
+        if (bucket && msg.truncated) {
+          const lo = Math.min(...turns.map(t => t.seq || Infinity));
+          bucket.turns = bucket.turns.filter(t => !t.seq || t.seq >= lo);
+          bucket.ended = false;
+        }
+        return;
+      }
+      if (!msg.truncated || msg.until_id != null || !ws || ws.readyState !== 1) return;
+      const cut = Math.min(...turns.map(t => t.seq || Infinity));
+      if (!Number.isFinite(cut)) return;
+      for (const aid of answered.keys()) {
+        const bucket = convLiveCache.get(aid);
+        let below = 0;
+        for (const t of (bucket ? bucket.turns : [])) if (t.seq && t.seq < cut && t.seq > below) below = t.seq;
+        if (!below) continue;
+        ws.send(JSON.stringify({type: 'conv_log', aids: [aid], since_id: below, until_id: cut,
+                                last: CONV_LIVE_ROWS, detail: true, ref: `gap:${aid}`}));
+      }
     }
 
     // The one refusal worth catching: the record is off, so there is nothing to read and no amount
