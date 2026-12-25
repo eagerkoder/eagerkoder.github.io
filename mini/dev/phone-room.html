@@ -41,7 +41,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-25 12:21 d2f75bee">
+  <meta name="app-built" content="2026-12-25 12:44 6cf20524">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -43316,6 +43316,11 @@ function nlmSourceDelete(source) {
 // it tries once more over what this browser holds, allowing a typo per word (two in a long one).
 // A result older than the thread holds is reached by walking the thread back to it.
 //
+// Two controls head the results. Older matches asks the relay for the matches before the oldest one
+// shown, when its answer was the newest CONV_SEARCH_ROWS and not all of them. Fetch older pulls the
+// next window of the searched members' threads onto this device, as the thread's own Load older
+// does, and searches again: what the typo fallback and an offline search read grows with it.
+//
 // A star marks one bubble for later. Kept per room under the record row's id, with a copy of the
 // turn, so the starred list reads without the record behind it and a star on an answer older than
 // the cache still shows. The ★ in the dialog narrows a search to starred bubbles, or with no words
@@ -43420,7 +43425,8 @@ function nlmSourceDelete(source) {
     // --- the search ---
 
     const convSearch = {room: '', keys: new Set(), q: '', starOnly: false, ref: '', seq: 0,
-                        timer: 0, wait: 0, entries: null, note: '', marks: []};
+                        timer: 0, wait: 0, entries: null, note: '', marks: [],
+                        more: false, below: 0, append: '', fetching: false};
 
     function convSearchRoom() {
       return readConvIndex().find(c => c.id === convSearch.room) || null;
@@ -43545,6 +43551,10 @@ function nlmSourceDelete(source) {
       .csr-note:empty { display: none; }
       .csr-results { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column;
         gap: 10px; padding: 8px 12px 16px; }
+      .csr-more { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px;
+        font-size: 0.76rem; color: var(--muted); }
+      .csr-more:empty { display: none; }
+      .csr-more .conv-older-btn { margin: 0; }
       .csr-results .conv-msg { cursor: pointer; }
       .csr-results .conv-msg:hover { outline: 1px solid var(--border); }
       mark.csr-hit { background: color-mix(in srgb, var(--orange) 40%, transparent); color: inherit;
@@ -43617,6 +43627,8 @@ function nlmSourceDelete(source) {
         convSearchRun();
       });
       dlg.querySelector('.csr-results').addEventListener('click', e => {
+        if (e.target.closest('.csr-older-hits')) { convSearchOlderHits(); return; }
+        if (e.target.closest('.csr-fetch')) { convSearchFetch(); return; }
         if (e.target.closest('button, a')) return;
         const msg = e.target.closest('.conv-msg');
         if (msg && msg.dataset.seq) convSearchJump(Number(msg.dataset.seq), msg.dataset.key || '');
@@ -43690,6 +43702,8 @@ function nlmSourceDelete(source) {
       if (!dlg || !dlg.open || !conv) return;
       clearTimeout(convSearch.wait);
       convSearch.ref = '';
+      convSearch.append = '';
+      convSearch.more = false;
       const star = dlg.querySelector('.csr-star');
       star.setAttribute('aria-pressed', String(convSearch.starOnly));
       star.textContent = convSearch.starOnly ? '★' : '☆';
@@ -43761,13 +43775,90 @@ function nlmSourceDelete(source) {
       const entries = turns.map(t => convLiveEntry(t, t.aid, order.get(t.aid)));
       // Again here: a relay older than word search matched the whole query as one phrase.
       const kept = convSearchFilter(entries, convSearch.q, convSearch.keys, convStarsOf(conv.id), convSearch.starOnly);
+      const appending = convSearch.append === msg.ref;
+      convSearch.append = '';
+      convSearch.more = !!msg.truncated && turns.length > 0;
+      const seqs = turns.map(t => t.seq).filter(Boolean);
+      if (seqs.length) convSearch.below = Math.min(...seqs);
+      if (appending) {
+        // Older matches go above the ones shown, and the reader stays where they were.
+        const have = new Set((convSearch.entries || []).map(e => e.seq));
+        const all = kept.filter(e => !have.has(e.seq)).concat(convSearch.entries || []);
+        convSearchShow(all, convSearch.more ? convSearchCountNote(all) : '', convSearch.marks, true);
+        return;
+      }
       if (!kept.length && convSearchNear(convSearchHeld(), conv)) return;
-      convSearchShow(kept, msg.truncated ? `The newest ${kept.length} matches · click one to see it in the thread` : '');
+      convSearchShow(kept, convSearch.more ? convSearchCountNote(kept) : '');
+    }
+
+    function convSearchCountNote(entries) {
+      return `The newest ${entries.length} matches · click one to see it in the thread`;
+    }
+
+    // The relay's matches before the oldest one shown: the same words, `until_id` under it.
+    function convSearchOlderHits() {
+      if (!convSearch.more || !convSearch.below || !convSearch.q) return;
+      const msg = {type: 'conv_log', aids: Array.from(convSearch.keys), grep: convSearch.q,
+                   last: CONV_SEARCH_ROWS, until_id: convSearch.below, ref: `search:${++convSearch.seq}`};
+      try {
+        if (typeof ws === 'undefined' || !ws || ws.readyState !== WebSocket.OPEN) return;
+        ws.send(JSON.stringify(msg));
+      } catch (e) { return; }
+      clearTimeout(convSearch.wait);
+      convSearch.ref = msg.ref;
+      convSearch.append = msg.ref;
+      convSearch.more = false;
+      convSearchShow(convSearch.entries, 'Fetching older matches…', convSearch.marks, true);
+      convSearch.wait = setTimeout(() => {
+        if (convSearch.ref !== msg.ref) return;
+        convSearch.ref = '';
+        convSearch.append = '';
+        convSearch.more = true;
+        convSearchShow(convSearch.entries, 'The relay did not answer.', convSearch.marks, true);
+      }, CONV_SEARCH_WAIT_MS);
+    }
+
+    // The next window of every searched member's thread onto this device, then the same search again.
+    async function convSearchFetch() {
+      const keys = Array.from(convSearch.keys);
+      if (convSearch.fetching || typeof convLiveOlder !== 'function') return;
+      const count = () => convSearchHeld().length;
+      const before = count();
+      if (!convLiveOlder(keys)) return;
+      convSearch.fetching = true;
+      convSearchShow(convSearch.entries, 'Fetching older messages into the threads…', convSearch.marks, true);
+      const asked = Date.now();
+      const done = () => keys.every(k => !convLiveCache.get(k) || convLiveCache.get(k).ended);
+      while (count() === before && !done() && Date.now() - asked < CONV_SEARCH_WAIT_MS) {
+        await new Promise(r => setTimeout(r, 100));
+      }
+      convSearch.fetching = false;
+      convSearchRun();
+    }
+
+    // The two controls over the results, each present only when it has something to fetch.
+    function convSearchMoreHtml() {
+      const keys = Array.from(convSearch.keys);
+      const out = [];
+      if (convSearch.more && convSearch.q && !convSearch.ref) {
+        out.push('<button type="button" class="conv-older-btn csr-older-hits">Older matches</button>');
+      }
+      const held = convSearchHeld().length;
+      const can = typeof convLiveCanLoadOlder === 'function' && convLiveCanLoadOlder(keys, true);
+      if (can && !convSearch.fetching) {
+        out.push(`<button type="button" class="conv-older-btn csr-fetch"`
+          + ` title="Fetch the next ${CONV_LIVE_ROWS} messages of each agent searched onto this device">`
+          + `Fetch ${CONV_LIVE_ROWS} older into the threads</button>`);
+      }
+      if (held && (out.length || convSearch.fetching)) {
+        out.push(`<span>${held.toLocaleString()} message${held === 1 ? '' : 's'} on this device</span>`);
+      }
+      return out.join('');
     }
 
     // Draws the results, or a note when there are none to draw. `entries` null keeps the note
     // alone; undefined redraws what is held (a star pressed in the results).
-    function convSearchShow(entries, note, marks) {
+    function convSearchShow(entries, note, marks, keepScroll) {
       const dlg = document.getElementById('convSearchDlg');
       const conv = convSearchRoom();
       if (!dlg || !conv) return;
@@ -43791,10 +43882,12 @@ function nlmSourceDelete(source) {
           + (convSearch.q ? ` matching “${convSearch.q}”` : '') + (entries.length ? ' · click one to see it in the thread' : '')
         : note;
       dlg.querySelector('.csr-note').textContent = said || '';
-      box.innerHTML = entries && entries.length
-        ? convEntriesHtml(entries, null, false, false, conv, true) : '';
+      const fromBottom = box.scrollHeight - box.scrollTop;
+      const more = convSearch.q ? convSearchMoreHtml() : '';
+      box.innerHTML = `<div class="csr-more">${more}</div>` + (entries && entries.length
+        ? convEntriesHtml(entries, null, false, false, conv, true) : '');
       if (convSearch.q) convSearchMark(box, convSearch.marks);
-      box.scrollTop = box.scrollHeight;
+      box.scrollTop = keepScroll ? box.scrollHeight - fromBottom : box.scrollHeight;
     }
 
     // The words, lit where they were found: text nodes inside each bubble's said text.
