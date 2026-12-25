@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#1a1b26">
   <!-- Stamped by scripts/build.py, as every page's are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-22 23:55 895a9eef">
+  <meta name="app-built" content="2026-12-25 12:59 2761da49">
   <title>Usage Planner</title>
   <link rel="icon"
     href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2016%2016'%3E%3Crect%20width='16'%20height='16'%20rx='4'%20fill='%231a1b26'/%3E%3Crect%20x='2'%20y='9'%20width='3'%20height='4'%20rx='1'%20fill='%237aa2f7'/%3E%3Crect%20x='6.5'%20y='6'%20width='3'%20height='7'%20rx='1'%20fill='%239ece6a'/%3E%3Crect%20x='11'%20y='3'%20width='3'%20height='10'%20rx='1'%20fill='%23ff9e64'/%3E%3C/svg%3E">
@@ -16,6 +16,53 @@
     `codex-auth list --json` print: from the relay's /api/planner-usage when the relay serves it,
     or pasted or dropped in. It keeps the last of each in this browser only. src/planner.js plans; src/planner_view.js draws.
   -->
+  <style>
+/* Drop-down selects, for every page that has one.
+
+   Left alone, a <select> is the platform's control, and on Safari for macOS before the current
+   design that is Aqua: a glossy gradient pill with its own arrows. A page rule that sets only a
+   border and `background: none` on top of it leaves a translucent, glassy box. Chrome and Firefox
+   draw a flat control and hid the problem. So every select drops the native look here and takes
+   one drawn by this sheet: the page's colours, a thin border and a caret.
+
+   Linked ahead of each page's own sheet, so a page rule (border, padding, background colour, font)
+   still shapes its selects. Only the caret and the room it needs are `!important`: a page rule that
+   writes `background: none` resets background-image too, and would take the caret with it.
+
+   The caret is two gradients in currentColor, a filled triangle in the select's own text colour, so
+   it reads in every theme without a data: URI per colour. A list box (`multiple`, or `size` above
+   one) shows its options and needs no caret. */
+
+select {
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  appearance: none;
+  color: inherit;
+  background-color: var(--surface, transparent);
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.4));
+  border-radius: 6px;
+  padding: 2px 6px;
+}
+
+select:not([multiple]):not([size]),
+select[size="1"] {
+  padding-right: 20px !important;
+  background-image:
+    linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%) !important;
+  background-position: calc(100% - 12px) 55%, calc(100% - 8px) 55% !important;
+  background-size: 4px 4px !important;
+  background-repeat: no-repeat !important;
+}
+
+/* Chrome on Windows and Linux colours the open list from the select itself: a transparent select
+   in a dark theme would list light text on the OS's white. */
+option {
+  background-color: var(--surface, Canvas);
+  color: var(--text, CanvasText);
+}
+
+  </style>
   <style>
 /* The usage planner's styles, for web/planner.html and the phone's Usage tab alike. Every rule is
    under .planner, the class pvMount puts on its root, so none of them reaches the phone's own
@@ -89,6 +136,7 @@
 .planner h3 { font-size: 15px; margin: 0; display: flex; gap: 8px; align-items: baseline; }
 .planner h3 .h3-end { margin-left: auto; display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: flex-end; }
 .planner h3 .now-switch { font-weight: 600; border-color: var(--accent); }
+.planner h3 .restart-panes { font-weight: 400; }
 .planner h3 .auto-switch { font-weight: 400; }
 .planner main { padding: 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; max-width: 1400px; margin: 0 auto; }
 .planner .muted { color: var(--muted); }
@@ -138,7 +186,8 @@
 .planner .acct .who { display: flex; flex-direction: column; min-width: 0; }
 .planner .acct .who b { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; overflow-wrap: anywhere; }
 .planner .acct .who .email { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* The account's own controls, its auto-switch toggle then its Switch, hang at the row's right. */
+/* The account's auto-switch toggle sits left of its email; its Switch hangs at the name row's right. */
+.planner .acct .who .email-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .planner .acct .acct-acts { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
 .planner .acct .acct-acts:empty { display: none; }
 .planner .acct .acct-switch { font-weight: 400; padding: 2px 8px; min-height: 28px; }
@@ -163,6 +212,9 @@
 .planner .lost { color: var(--idle); }
 .planner .extra .thin { color: var(--warn); }
 .planner .acct.off { opacity: .55; }
+/* An account auto switch may not use: greyed, everything still shown; its own toggle stays bright. */
+.planner .acct.skipped :is(.who b, .email, .extra, .use),
+.planner .tl-row.skipped { opacity: .5; filter: grayscale(1); }
 
 /* Timelines: rows of absolutely placed segments and marks over a shared time axis. */
 .planner .tl-wrap { padding: 6px 12px 6px 0; container-type: inline-size; }
@@ -1116,7 +1168,7 @@ function pvTimeline(start, end, rows, ticks, now) {
     const items = r.items.filter(x => x.t != null ? x.t >= start && x.t < end : x.end > start && x.start < end).map(x => x.t != null
       ? `<span class="mark ${x.cls}" style="left:${at(x.t)}%" tabindex="-1" role="img" ${pvTip(x.tip)}>${x.glyph}</span>`
       : `<span class="seg ${x.cls || ''}" tabindex="-1" role="img" style="left:${at(x.start)}%;width:${at(x.end) - at(x.start)}%;${x.color ? `background-color:${x.color};--session:${(r.fill || 5) * PLAN_H / (Math.min(x.end, end) - Math.max(x.start, start)) * 100}%` : ''}" ${pvTip(x.tip)}></span>`).join('');
-    const row = `<div class="tl-row ${r.head ? 'head' : ''} ${r.sub ? 'sub' : ''}${r.live ? ' now' : ''}"><span class="name" title="${pvEsc(r.title || r.label)}${r.live ? ' · live' : ''}">${pvEsc(r.label)}${r.pct == null ? '' : ` <span class="pct">(${pvPct(r.pct)}${r.days == null ? '' : ` ${r.days.toFixed(1)}d`})</span>`}</span><div class="lane ${r.thin ? 'thin' : ''}">${items}</div></div>`;
+    const row = `<div class="tl-row ${r.head ? 'head' : ''} ${r.sub ? 'sub' : ''}${r.live ? ' now' : ''}${r.skipped ? ' skipped' : ''}"><span class="name" title="${pvEsc(r.title || r.label)}${r.live ? ' · live' : ''}">${pvEsc(r.label)}${r.pct == null ? '' : ` <span class="pct">(${pvPct(r.pct)}${r.days == null ? '' : ` ${r.days.toFixed(1)}d`})</span>`}</span><div class="lane ${r.thin ? 'thin' : ''}">${items}</div></div>`;
     // A provider's main line and its parallel lines share one box, apart from its accounts.
     const next = rows[i + 1];
     return (r.head ? `<div class="tl-group ${r.group || ''}">` : '') + row + ((r.head || r.sub) && !(next && next.sub) ? '</div>' : '');
@@ -1203,8 +1255,16 @@ function pvMeter(label, w, now) {
     + `<div class="bar"><i class="${cls}" style="width:${Math.min(100, w.pct)}%"></i></div></div>`;
 }
 
+// Accounts auto switch may use come first, in the tiles and the chart alike; one turned off goes
+// under them. Stable, so each group keeps the order it had.
+// One turned off is greyed but shows all it would otherwise.
+function pvSkipped(provider, id) { return (PV.auto?.[provider]?.skip || []).includes(id); }
+function pvEnabledFirst(provider, accounts) {
+  return [...accounts].sort((a, b) => pvSkipped(provider, a.id) - pvSkipped(provider, b.id));
+}
+
 function pvAccounts(doc, plan, room, now, colors) {
-  return pvPlanOrder(doc, plan, now).map(a => {
+  return pvEnabledFirst(doc.provider, pvPlanOrder(doc, plan, now)).map(a => {
     const lost = plan.resets.find(r => r.id === a.id);
     // Rows under the cards, one per reset credit: what the plan does with it under 5h, when it
     // expires under 7d. Then what the week leaves unused when it resets.
@@ -1222,11 +1282,10 @@ function pvAccounts(doc, plan, room, now, colors) {
     const extra = !r ? ''
       : r.room < 0 ? `<span class="lost">${pvSessions(-r.room)} unused by ${pvWhen(r.deadline, now).replaceAll(' ', '\u00a0')}</span>${left}`
       : `<span class="${r.room < pvWarnSessions(doc) ? 'thin' : ''}">room ${pvSessions(r.room)}</span>${left}${a.credits.length ? '' : '<span>no resets</span>'}`;
-    return `<div class="acct ${a.ok ? '' : 'off'}">`
+    return `<div class="acct ${a.ok ? '' : 'off'}${pvSkipped(doc.provider, a.id) ? ' skipped' : ''}">`
       + `<div class="who"><b><span class="dot" style="background:${colors[a.id]}"></span>${pvEsc(a.name)}${a.active ? '<span class="live">live</span>' : ''}`
-      + '<span class="acct-acts detail">' + pvAutoAccount(doc.provider, a)
-      + (a.active ? '' : pvSwitchButton(doc, a.id, 'runacct', 'acct-switch', '', 'Switch')) + '</span></b>'
-      + `<span class="email" title="${pvEsc(a.email)}">${pvEsc(a.email)}</span>`
+      + (a.active ? '' : '<span class="acct-acts detail">' + pvSwitchButton(doc, a.id, 'runacct', 'acct-switch', '', 'Switch') + '</span>') + '</b>'
+      + `<span class="email-line">${pvAutoAccount(doc.provider, a)}<span class="email" title="${pvEsc(a.email)}">${pvEsc(a.email)}</span></span>`
       + `<span class="extra">${a.ok ? extra : 'no usage data'}</span></div>`
       + '<div class="use">' + pvMeter('5h', a.five, now) + pvMeter('7d', a.week, now) + (a.month ? pvMeter('month', a.month, now) : '')
       + (rows ? `<div class="credits">${rows}</div>` : '') + '</div></div>';
@@ -1263,8 +1322,8 @@ function pvLanes(doc, plan, colors, now, planOrder = false) {
   // and a dot marks the account in use now.
   // Plan order sorts only the account rows; the main and parallel lines stay on top. The sort is
   // stable, so ties keep the CLI's order.
-  const accounts = planOrder ? pvPlanOrder(doc, plan, now) : doc.accounts;
-  const rows = accounts.map(a => ({label: a.name, title: a.email, fill, live: !!a.active, pct: a.week ? a.week.pct : null,
+  const accounts = pvEnabledFirst(doc.provider, planOrder ? pvPlanOrder(doc, plan, now) : doc.accounts);
+  const rows = accounts.map(a => ({label: a.name, title: a.email, fill, live: !!a.active, skipped: pvSkipped(doc.provider, a.id), pct: a.week ? a.week.pct : null,
     days: a.week && a.week.resetsAt > now ? (a.week.resetsAt - now) / (24 * PLAN_H) : null, items: [
     ...plan.segments.filter(g => g.id === a.id).map(g => ({start: g.start, end: g.end, color: colors[a.id], tip: useTip(g)})),
     ...(plan.parallel || []).filter(g => g.id === a.id).map(g => ({start: g.start, end: g.end, cls: 'bonus', color: 'var(--bonus)', tip: bonusTip(g)})),
@@ -1422,6 +1481,30 @@ function pvSwitchButton(doc, id, keyPrefix, cls, why, label) {
     : `<button class="${cls}" data-copy="${pvEsc(command)}" title="${why}Copy ${pvEsc(command)}">${label}: copy</button>`;
 }
 
+// Codex panes this relay started keep the login they started on; a switch moves only the daemon.
+// Restart panes brings each idle one back on its own session, on the login active now, and sends
+// continue to one that sat on a usage-limit stop. A busy pane is left alone.
+function pvRestartButton(provider) {
+  if (provider !== 'codex' || !pvCanRun() || !PV.io.restart) return '';
+  return `<button class="run restart-panes" data-restart="${provider}" data-arm-key="restart:${provider}" title="Press twice to restart every idle Codex pane this relay started on its own session, so it runs on the account active now. A pane stopped on the usage limit is sent continue; a busy pane is left alone.">↻ Restart panes</button>`;
+}
+
+async function pvRestart(btn) {
+  const status = pv$('runMsg');
+  btn.disabled = true;
+  status.textContent = 'restarting Codex panes…';
+  try {
+    const a = await PV.io.restart(btn.dataset.restart);
+    const left = (a.skipped || []).map(x => `${x.pane} (${x.why})`).join(', ');
+    status.textContent = !a.ok ? `Restart panes failed: ${a.error}`
+      : (a.restarting.length ? `restarting ${a.restarting.join(', ')}; a notification follows when done` : 'no idle Codex pane to restart')
+        + (left ? `; left alone: ${left}` : '');
+  } catch (e) {
+    status.textContent = `Restart panes failed: ${e.message}`;
+  }
+  btn.disabled = false;
+}
+
 const pvWarnSessions = doc => pvSetting('warnH', doc.provider) / pvF(doc);
 
 function pvRender() {
@@ -1465,7 +1548,7 @@ function pvRender() {
     };
     return `
     <section class="card prov-${doc.provider}">
-      <h3><span class="dot"></span>${PV_CMD[doc.provider].name}<span class="h3-end">${pvAutoSwitch(doc.provider)}${pvNowSwitch(doc, plan, now)}</span></h3>
+      <h3><span class="dot"></span>${PV_CMD[doc.provider].name}<span class="h3-end">${pvAutoSwitch(doc.provider)}${pvRestartButton(doc.provider)}${pvNowSwitch(doc, plan, now)}</span></h3>
       ${pvChips(doc, plan, room, now)}
       ${PV.sections.filter(([, on]) => on).map(([id]) => `<div class="sec sec-${id}">${parts[id]()}</div>`).join('')}
     </section>`;
@@ -1538,6 +1621,13 @@ const PV_HTTP = {
     const r = await fetch(`/api/planner-run?${q}`, {headers: {'X-Herdr-Planner': 'run'}, cache: 'no-store'});
     const a = await r.json().catch(() => ({}));
     return {ok: !!a.ok, error: a.error || `the relay answered ${r.status}`};
+  },
+  async restart(provider) {
+    const q = new URLSearchParams(location.search);
+    q.set('provider', provider);
+    const r = await fetch(`/api/planner-restart?${q}`, {headers: {'X-Herdr-Planner': 'run'}, cache: 'no-store'});
+    const a = await r.json().catch(() => ({}));
+    return {ok: !!a.ok, restarting: a.restarting || [], skipped: a.skipped || [], error: a.error || `the relay answered ${r.status}`};
   },
   // Auto switch: read with no argument, set with {provider, on, opts, zone, skip?}.
   async auto(set) {
@@ -1613,7 +1703,7 @@ function pvAutoSwitch(provider) {
   return `<label class="switch auto-switch" title="${pvEsc(PV_AUTO_TITLE)}"><input type="checkbox" role="switch" data-auto="${provider}"${a.on ? ' checked' : ''}>Auto switch${PV.auto.dry_run ? ' (dry run)' : ''}</label>`;
 }
 
-// Per account, beside its Switch: may auto switch move to it. Off means the relay's pick never
+// Per account, left of its email: may auto switch move to it. Off means the relay's pick never
 // lands on it (`skip`), whatever room it has; a press still switches to it by hand.
 function pvAutoAccount(provider, a) {
   const auto = PV.auto?.[provider];
@@ -1621,7 +1711,7 @@ function pvAutoAccount(provider, a) {
   if (!auto || !PV_CMD[provider].switch(1) || !Number.isInteger(a.id)) return '';
   const on = !(auto.skip || []).includes(a.id);
   const say = `Auto switch may use ${a.name}`;
-  return `<label class="switch acct-auto" title="${pvEsc(on ? `${say}. Turn off to keep auto switch away from it.` : `Auto switch never moves to ${a.name}`)}">`
+  return `<label class="switch acct-auto detail" title="${pvEsc(on ? `${say}. Turn off to keep auto switch away from it.` : `Auto switch never moves to ${a.name}`)}">`
     + `<input type="checkbox" role="switch" aria-label="${pvEsc(say)}" data-auto-acct="${pvEsc(`${provider}:${a.id}`)}"${on ? ' checked' : ''}></label>`;
 }
 
@@ -1824,6 +1914,8 @@ function pvMount(root, io = PV_HTTP) {
     }
     const r = e.target.closest('[data-run]');
     if (r && !r.disabled) armButton(r, null, () => pvRun(r), r.dataset.armKey);
+    const rs = e.target.closest('[data-restart]');
+    if (rs && !rs.disabled) armButton(rs, null, () => pvRestart(rs), rs.dataset.armKey);
     const b = e.target.closest('[data-copy]');
     if (b) {
       navigator.clipboard?.writeText(b.dataset.copy).then(() => {
