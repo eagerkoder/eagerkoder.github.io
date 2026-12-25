@@ -37,7 +37,7 @@
   <meta name="theme-color" content="#1a1d22">
   <!-- Stamped by scripts/build.py, exactly as index.html's are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-24 07:46 f407630e">
+  <meta name="app-built" content="2026-12-25 11:09 9a271030">
   <script>
     // A storage namespace for this page, from `?ns=<name>`: another machine's room opened here
     // through this relay (`remote_rooms.js`) is this same app at this same origin, talking to that
@@ -12794,6 +12794,9 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       // Commander started from one in a phone has to be staffed the way the desktop wrote it.
       // The relay copies every accepted write to files, so a recipe can be read and versioned.
       recipes: { key: 'herdr_recipes' },
+      // The bubbles starred in each room (conv_search.js). A reference somebody kept, so the phone
+      // and the desktop have to show the same ones.
+      conv_stars: { key: 'herdr_conv_stars' },
     };
 
     // One message per document per burst. Renaming a pair is one edit to the user and several
@@ -12866,6 +12869,7 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       conversations: { list: 'items' },
       conv_view:     { map: true },
       conv_hidden:   { map: true },
+      conv_stars:    { map: true },
       launcher:      { list: 'items' },
       agent_configs: { list: 'aliases' },
     };
@@ -13135,6 +13139,9 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       // adopt that follows settles it — dropping the flag here would lose the edit silently, and
       // sending it is the wipe.
       if (stateUnwritable.has(name)) return;
+      // A document the relay did not list is one it does not know: a relay older than this page
+      // answers its put with an error toast on every edit. Kept here, on this device only.
+      if (!(name in stateRev)) return;
       // Read at flush time and not at mark time: a burst of edits sends the final state, and an
       // edit that arrived while the timer was running is already included rather than queued.
       const raw = stateRead(name);
@@ -13223,6 +13230,7 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       conversations: ['renderConversations', 'renderConvBar', 'renderConvView'],
       conv_view:     ['renderConvBar', 'renderConvView'],
       conv_hidden:   ['renderConvManage', 'renderConvView'],
+      conv_stars:    ['renderConvView', 'convSearchRefresh'],
       launcher:      ['renderLauncher'],
       // render: a stock harness's colour is on every badge of that harness, not only the launcher's.
       agent_configs: ['renderAgentConfigs', 'render'],
@@ -18864,6 +18872,7 @@ function convWebModeOf(conv) {
         catch (e) { /* private mode: this session only */ }
         if (typeof stateSyncMark === 'function') stateSyncMark('conv_view');
       }
+      if (typeof convDropStars === 'function') convDropStars(gone);
     }
 
     // Per conversation, because the same pane can be worth reading in one grouping and noise in
@@ -19898,8 +19907,10 @@ function markdownHtml(source) {
     // `self` is what an entry written before the recorder stamped its own label and harness falls
     // back to: the pane the thread is being read through, or nothing at all when it is being read
     // as a record with no pane behind it. `pick` is off for a thread that is not a selection —
-    // the standalone view reads, it does not transfer.
-    function convEntriesHtml(entries, self, paired, pick, conv) {
+    // the standalone view reads, it does not transfer. `flat` draws every entry as its own bubble,
+    // with no pairing and no window: the room search's results, which are not adjacent in the
+    // thread, so pairing a question with the next matching answer would join two unrelated turns.
+    function convEntriesHtml(entries, self, paired, pick, conv, flat) {
       const me = self || {};
       // Whether a member's own turn in this thread is Markdown. A fact about the conversation and
       // not about the entry, so it is set once per render rather than asked per bubble: a pane's
@@ -19913,9 +19924,9 @@ function markdownHtml(source) {
       // the commit it was at. A branch is the same for twenty messages in a row, so what is drawn
       // is the moment it changes, which cannot be decided from one entry alone.
       const gitSeen = new Map();
-      const para = convParaPairs(entries);
-      const groups = convParaGroups(entries, para.ask);
-      const drawFrom = convDrawFrom(entries.length, conv);
+      const para = flat ? {ask: new Map(), hide: new Set()} : convParaPairs(entries);
+      const groups = flat ? {lead: new Map(), folded: new Set()} : convParaGroups(entries, para.ask);
+      const drawFrom = flat ? 0 : convDrawFrom(entries.length, conv);
       return convDrawMoreHtml(drawFrom, conv) + entries.map((e, i) => {
         // Above the window: drawn as nothing, for the same reason a folded entry is.
         if (i < drawFrom) return '';
@@ -20123,7 +20134,10 @@ function markdownHtml(source) {
         const asked = para.ask.get(i);
         const ask = asked
           ? `<span class="conv-ask">${convSaidHtml(asked)}${convCopyBtnHtml('ask')}</span>` : '';
-        const head = `<span class="conv-who">${bar}${time}${mark}${fold}</span>`;
+        // A star, on a bubble the relay's record holds: what it is kept under is the row's id, and
+        // a draft or a local transcript entry has none (conv_search.js).
+        const star = typeof convStarBtnHtml === 'function' && !group ? convStarBtnHtml(e, conv) : '';
+        const head = `<span class="conv-who">${bar}${time}${mark}${star}${fold}</span>`;
         // The pane being read is always the right side. Stored member order is conversation
         // history, not a reading preference, and can change when a pair is created or reopened.
         const side = paired && key === me.key ? ' conv-right' : '';
@@ -20196,6 +20210,7 @@ function markdownHtml(source) {
           `${gkey ? ` data-group="${escapeHtml(gkey)}"` : ''}` +
           ` data-open-key="${escapeHtml(okey)}"` +
           ` data-key="${escapeHtml(key)}"` +
+          (e.seq ? ` data-seq="${e.seq}"` : '') +
           ` data-i="${i}" data-at="${escapeHtml(at)}" data-text="${text}" data-who="${name}"` +
           // The question this bubble is the answer to, where the two are drawn as one -- so a copy
           // out of a paragraph or grouped bubble carries the pair the reader is looking at.
@@ -21316,33 +21331,40 @@ convApplyTint();
       turns.sort((a, b) => (a.turn.at || 0) - (b.turn.at || 0) ||
         (a.turn.seq || 0) - (b.turn.seq || 0));
 
-      return turns.map(({turn: t, key}) => {
-        return {
-          who: CONV_LIVE_USER_KINDS.includes(t.kind) ? 'user' : 'agent',
-          // `text` is the closing message the relay detected. `tail` is the last few lines it kept
-          // when it detected none, which is a worse answer than a message and a much better one
-          // than a blank bubble — the pane tail usually holds the message the profile missed.
-          text: t.text || t.tail || '',
-          // `seen` as well as `at`: every reader goes through convAt, and old records have neither.
-          at: t.at || 0, seen: t.at || 0,
-          at_src: CONV_LIVE_AT_SRC[t.at_src] || 'read',
-          key: key, member: at.has(key) ? at.get(key) : 0,
-          label: t.label || '', agent: t.agent || '',
-          // Who sent it, on the same field the local transcript uses for a transfer. A prompt the
-          // arbitrator delivered sits on the user's side of the thread because that is the side
-          // prompts go on — but nobody typed it, and a reader scrolling back through an unattended
-          // session must be able to tell those two apart (N8).
-          via: t.origin === 'arbitrator' ? 'arbitrator' : undefined,
-          // Where the work landed. The record's own columns, carried through untouched — a turn
-          // that says what an agent did is worth much more next to the branch it did it on. The
-          // host and directory come with them because they are what a commit range is asked for
-          // in: the fingerprint has them, but the entry is what the thread renders from.
-          branch: t.branch || '', commit: t.commit || '',
-          commits: Array.isArray(t.commits) ? t.commits : [],
-          host: t.host || 'local', cwd: t.cwd || '',
-          kind: t.kind, live: true, detail: t.kind === 'agent_detail' || undefined,
-        };
-      }).filter(e => e.text);
+      return turns.map(({turn: t, key}) => convLiveEntry(t, key, at.has(key) ? at.get(key) : 0))
+        .filter(e => e.text);
+    }
+
+    // One record row as a thread entry. Also how the room search (conv_search.js) draws the rows a
+    // grep answered with, which never enter the cache above.
+    function convLiveEntry(t, key, member) {
+      return {
+        who: CONV_LIVE_USER_KINDS.includes(t.kind) ? 'user' : 'agent',
+        // `text` is the closing message the relay detected. `tail` is the last few lines it kept
+        // when it detected none, which is a worse answer than a message and a much better one
+        // than a blank bubble — the pane tail usually holds the message the profile missed.
+        text: t.text || t.tail || '',
+        // `seen` as well as `at`: every reader goes through convAt, and old records have neither.
+        at: t.at || 0, seen: t.at || 0,
+        at_src: CONV_LIVE_AT_SRC[t.at_src] || 'read',
+        key: key, member: member || 0,
+        // The record's row id: what a star is kept under (conv_search.js).
+        seq: t.seq || 0,
+        label: t.label || '', agent: t.agent || '',
+        // Who sent it, on the same field the local transcript uses for a transfer. A prompt the
+        // arbitrator delivered sits on the user's side of the thread because that is the side
+        // prompts go on — but nobody typed it, and a reader scrolling back through an unattended
+        // session must be able to tell those two apart (N8).
+        via: t.origin === 'arbitrator' ? 'arbitrator' : undefined,
+        // Where the work landed. The record's own columns, carried through untouched — a turn
+        // that says what an agent did is worth much more next to the branch it did it on. The
+        // host and directory come with them because they are what a commit range is asked for
+        // in: the fingerprint has them, but the entry is what the thread renders from.
+        branch: t.branch || '', commit: t.commit || '',
+        commits: Array.isArray(t.commits) ? t.commits : [],
+        host: t.host || 'local', cwd: t.cwd || '',
+        kind: t.kind, live: true, detail: t.kind === 'agent_detail' || undefined,
+      };
     }
 
     // --- Where the work landed, as events in the thread ---
@@ -21593,6 +21615,502 @@ convApplyTint();
       }
       return '<p class="conv-empty">The relay has recorded nothing for these panes yet. ' +
         'It writes a row when a turn ends — the next one any of them finishes is the first entry.</p>';
+    }
+
+  </script>
+  <script>
+// --- Room search, and starred bubbles ---------------------------------------------------------
+//
+// A room's search: what its members said, found by words, in a dialog over the thread. Opened by
+// the magnifier in the thread's left row of hanging controls (the phone's `.hang-float.left`, a
+// desktop column's `.desk-float.left`) or Alt+F, both pages.
+//
+// Who is searched is who is being read: the room's members minus its hide list, which is the
+// composer's target row (conv_dock.js, desktop_composer.js). Solo one agent there and the search
+// is that agent's; show everyone and it is the room's. The dialog's chips start from that set and
+// narrow it further for this search alone, without touching what the thread shows.
+//
+// The words are matched by the relay, over the whole record (`conv_log` with `grep`), not over
+// the window this browser holds: the answer worth searching for is usually older than the last
+// two hundred rows. The ask carries a `ref` that net.js routes here, so the answer never reaches
+// conv_live's cache, which would read a filtered window as rows the record had dropped. Without a
+// socket, or with no answer in CONV_SEARCH_WAIT_MS, it falls back to what this browser holds.
+//
+// A star marks one bubble for later. Kept per room under the record row's id, with a copy of the
+// turn, so the starred list reads without the record behind it and a star on an answer older than
+// the cache still shows. The ★ in the dialog narrows a search to starred bubbles, or with no words
+// lists them all. Mirrored to the relay as `conv_stars` (state_sync.js), so the phone and the
+// desktop show the same ones.
+
+    const CONV_STARS_KEY = 'herdr_conv_stars';
+    // A star is a reference, not an archive: past this the copy is cut. The whole document shares
+    // the relay's 1 MB ceiling on a shared document (user_state.py MAX_BODY).
+    const CONV_STAR_TEXT_MAX = 6000;
+    // As many matches as the relay hands back in one answer; the newest of them.
+    const CONV_SEARCH_ROWS = 200;
+    const CONV_SEARCH_WAIT_MS = 6000;
+    const CONV_SEARCH_DEBOUNCE_MS = 250;
+
+    function convStarsAll() {
+      try {
+        const d = JSON.parse(localStorage.getItem(CONV_STARS_KEY) || '');
+        return d && typeof d === 'object' && !Array.isArray(d) ? d : {};
+      } catch (e) { return {}; }
+    }
+
+    function convStarsOf(room) {
+      const stars = convStarsAll()[room];
+      return stars && typeof stars === 'object' ? stars : {};
+    }
+
+    // Every entry a star button was drawn for, by row id, so a press can keep the whole turn and
+    // not only what the bubble's attributes carry.
+    const convStarSeen = new Map();
+
+    function convStarBtnHtml(e, conv) {
+      if (!e || !e.seq || !conv || !conv.id) return '';
+      convStarSeen.set(e.seq, e);
+      const on = !!convStarsOf(conv.id)[e.seq];
+      const say = on ? 'Remove the star from this message' : 'Star this message for later';
+      return `<button type="button" class="conv-star${on ? ' on' : ''}" data-room="${escapeHtml(conv.id)}"` +
+        ` data-seq="${e.seq}" onclick="convStarToggle(this)" aria-pressed="${on}"` +
+        ` title="${say}" aria-label="${say}">${on ? '★' : '☆'}</button>`;
+    }
+
+    function convStarPaint(btn, on) {
+      const say = on ? 'Remove the star from this message' : 'Star this message for later';
+      btn.classList.toggle('on', on);
+      btn.textContent = on ? '★' : '☆';
+      btn.setAttribute('aria-pressed', String(on));
+      btn.title = say;
+      btn.setAttribute('aria-label', say);
+    }
+
+    function convStarSet(room, seq, entry) {
+      const all = convStarsAll();
+      const stars = Object.assign({}, all[room]);
+      if (entry) {
+        stars[seq] = {
+          seq, key: entry.key || '', who: entry.who === 'user' ? 'user' : 'agent',
+          text: String(entry.text || '').slice(0, CONV_STAR_TEXT_MAX),
+          at: entry.at || 0, label: entry.label || '', agent: entry.agent || '', kind: entry.kind || '',
+          starred: Date.now(),
+        };
+      } else {
+        delete stars[seq];
+      }
+      if (Object.keys(stars).length) all[room] = stars; else delete all[room];
+      try { localStorage.setItem(CONV_STARS_KEY, JSON.stringify(all)); }
+      catch (e) { return false; }
+      if (typeof stateSyncMark === 'function') stateSyncMark('conv_stars');
+      return true;
+    }
+
+    // Painted in place, everywhere the bubble is drawn (a thread, a second column on the same
+    // room, the search results), rather than by redrawing threads under a reader.
+    function convStarToggle(btn) {
+      const room = btn && btn.dataset ? btn.dataset.room : '';
+      const seq = Number(btn && btn.dataset ? btn.dataset.seq : 0);
+      if (!room || !seq) return;
+      const on = !convStarsOf(room)[seq];
+      const entry = on ? (convStarSeen.get(seq) || {}) : null;
+      if (on && !entry.text) return;
+      if (!convStarSet(room, seq, entry)) {
+        if (typeof showToast === 'function') showToast('Could not save the star: storage is full.');
+        return;
+      }
+      document.querySelectorAll(`.conv-star[data-seq="${seq}"]`).forEach(b => {
+        if (b.dataset.room === room) convStarPaint(b, on);
+      });
+      // The starred list is what the reader is looking at: an unstarred bubble leaves it.
+      if (convSearch.room === room && convSearch.starOnly) convSearchShow();
+      if (window.cue) cue('tick');
+    }
+
+    // A room going away takes its stars with it, as it takes its hide list (convDropReadingState).
+    function convDropStars(gone) {
+      const all = convStarsAll();
+      if (!Object.keys(all).some(id => gone.has(id))) return;
+      for (const id of gone) delete all[id];
+      try { localStorage.setItem(CONV_STARS_KEY, JSON.stringify(all)); }
+      catch (e) { return; }
+      if (typeof stateSyncMark === 'function') stateSyncMark('conv_stars');
+    }
+
+    // --- the search ---
+
+    const convSearch = {room: '', keys: new Set(), q: '', starOnly: false, ref: '', seq: 0,
+                        timer: 0, wait: 0, entries: null, note: ''};
+
+    function convSearchRoom() {
+      return readConvIndex().find(c => c.id === convSearch.room) || null;
+    }
+
+    // The members being read, in roster order: the composer's targets.
+    function convSearchReading(conv) {
+      const hidden = typeof convHidden === 'function' ? convHidden(conv.id) : new Set();
+      return (conv.members || []).filter(m => m.aid && !hidden.has(m.aid));
+    }
+
+    // Pure, for the slice: the entries a set of words and the star switch keep, newest last.
+    function convSearchFilter(entries, q, keys, stars, starOnly) {
+      const words = String(q || '').toLowerCase();
+      return (entries || []).filter(e => e && e.text && keys.has(e.key)
+        && (!words || String(e.text).toLowerCase().includes(words))
+        && (!starOnly || !!stars[e.seq]));
+    }
+
+    // The starred list itself, off the copies: no record needed to read it.
+    function convSearchStarEntries(room, keys) {
+      return Object.values(convStarsOf(room)).filter(s => s && keys.has(s.key))
+        .map(s => Object.assign({live: true, at_src: 'read', seen: s.at}, s))
+        .sort((a, b) => (a.at || 0) - (b.at || 0) || (a.seq || 0) - (b.seq || 0));
+    }
+
+    const CONV_SEARCH_CSS = `
+      dialog#convSearchDlg { width: min(860px, calc(100vw - 32px)); height: calc(100vh - 64px);
+        max-width: none; max-height: none; padding: 0; border: 1px solid var(--border);
+        border-radius: 12px; background: var(--bg); color: var(--text); overflow: hidden;
+        box-shadow: 0 8px 30px rgba(0,0,0,.45);
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; }
+      @media (max-width: 600px) {
+        dialog#convSearchDlg { width: 100vw; height: 100dvh; border: 0; border-radius: 0; }
+      }
+      dialog#convSearchDlg[open] { display: flex; flex-direction: column; }
+      dialog#convSearchDlg::backdrop { background: rgb(0 0 0 / 0.45); }
+      .csr-head { flex: none; display: flex; align-items: center; gap: 6px; min-height: 48px;
+        padding: 0 4px 0 12px; border-bottom: 1px solid var(--border); }
+      .csr-head > svg { flex: none; color: var(--muted); }
+      .csr-input { flex: 1; min-width: 0; height: 34px; padding: 0 10px; font: inherit; font-size: 16px;
+        color: var(--text); background: var(--surface, transparent); border: 1px solid var(--border);
+        border-radius: 8px; }
+      .csr-input:focus { outline: 2px solid var(--blue); outline-offset: -1px; }
+      .csr-head button { background: none; border: none; color: var(--muted); cursor: pointer;
+        min-width: 40px; min-height: 40px; border-radius: 6px; font-size: 20px; padding: 0; }
+      .csr-head button:hover { color: var(--text); }
+      .csr-head button:focus-visible, .csr-chip:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+      .csr-head .csr-star[aria-pressed="true"] { color: var(--orange); }
+      .csr-who { flex: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px;
+        border-bottom: 1px solid var(--border); }
+      .csr-chip { display: inline-flex; align-items: center; gap: 5px; min-height: 28px; padding: 0 10px;
+        font: inherit; font-size: 0.8rem; color: var(--muted); background: none; cursor: pointer;
+        border: 1px solid var(--border); border-radius: 999px; }
+      .csr-chip .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--who-accent); }
+      .csr-chip[aria-pressed="true"] { color: var(--text); border-color: var(--who-accent);
+        background: color-mix(in srgb, var(--who-accent) 12%, transparent); }
+      .csr-note { flex: none; padding: 6px 12px; font-size: 0.78rem; color: var(--muted); }
+      .csr-note:empty { display: none; }
+      .csr-results { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column;
+        gap: 10px; padding: 8px 12px 16px; }
+      .csr-results .conv-msg { cursor: pointer; }
+      .csr-results .conv-msg:hover { outline: 1px solid var(--border); }
+      mark.csr-hit { background: color-mix(in srgb, var(--orange) 40%, transparent); color: inherit;
+        border-radius: 2px; }
+      .conv-star { flex: none; background: none; border: 0; padding: 0 4px; margin: -2px 0; cursor: pointer;
+        font-family: inherit; font-size: max(13px, 1.4em); line-height: 1; letter-spacing: 0;
+        color: var(--muted); opacity: 0.4; }
+      .conv-msg:hover .conv-star, .conv-star:focus-visible { opacity: 0.9; }
+      .conv-star.on { color: var(--orange); opacity: 1; }
+      @media (hover: none) { .conv-star { opacity: 0.6; } }
+    `;
+
+    const CONV_SEARCH_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"'
+      + ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+      + '<circle cx="11" cy="11" r="6.5"/><path d="M20.5 20.5l-4.9-4.9"/></svg>';
+
+    // Here and not in each page's stylesheet: the star is drawn in every thread on both pages, and
+    // one copy of its rule cannot drift from the other.
+    if (typeof document !== 'undefined' && document.head) {
+      const style = document.createElement('style');
+      style.textContent = CONV_SEARCH_CSS;
+      document.head.appendChild(style);
+    }
+
+    function convSearchDialog() {
+      let dlg = document.getElementById('convSearchDlg');
+      if (dlg) return dlg;
+      dlg = document.createElement('dialog');
+      dlg.id = 'convSearchDlg';
+      dlg.setAttribute('aria-label', 'Search this room');
+      dlg.innerHTML = '<div class="csr-head">' + CONV_SEARCH_ICON
+        + '<input type="search" class="csr-input" placeholder="Search this room" aria-label="Search this room"'
+        + ' autocomplete="off" spellcheck="false" enterkeyhint="search">'
+        + '<button type="button" class="csr-star" aria-pressed="false"'
+        + ' title="Only starred messages" aria-label="Only starred messages">☆</button>'
+        + '<button type="button" class="csr-close" title="Close (Esc)" aria-label="Close search">×</button></div>'
+        + '<div class="csr-who" role="group" aria-label="Agents searched"></div>'
+        + '<div class="csr-note" role="status" aria-live="polite"></div>'
+        + '<div class="csr-results"></div>';
+      const input = dlg.querySelector('.csr-input');
+      input.addEventListener('input', () => {
+        convSearch.q = input.value.trim();
+        clearTimeout(convSearch.timer);
+        convSearch.timer = setTimeout(convSearchRun, CONV_SEARCH_DEBOUNCE_MS);
+      });
+      input.addEventListener('keydown', e => {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        clearTimeout(convSearch.timer);
+        convSearchRun();
+      });
+      dlg.querySelector('.csr-star').addEventListener('click', () => {
+        convSearch.starOnly = !convSearch.starOnly;
+        convSearchRun();
+      });
+      dlg.querySelector('.csr-close').addEventListener('click', () => dlg.close());
+      dlg.querySelector('.csr-who').addEventListener('click', e => {
+        const chip = e.target.closest('.csr-chip');
+        if (!chip) return;
+        const aid = chip.dataset.aid;
+        // Pressing the only lit chip lights them all again: a search of nobody is not a search.
+        if (convSearch.keys.has(aid) && convSearch.keys.size === 1) {
+          const conv = convSearchRoom();
+          convSearch.keys = new Set(conv ? convSearchReading(conv).map(m => m.aid) : []);
+        } else if (convSearch.keys.has(aid)) {
+          convSearch.keys.delete(aid);
+        } else {
+          convSearch.keys.add(aid);
+        }
+        convSearchRun();
+      });
+      dlg.querySelector('.csr-results').addEventListener('click', e => {
+        if (e.target.closest('button, a')) return;
+        const msg = e.target.closest('.conv-msg');
+        if (msg && msg.dataset.seq) convSearchJump(Number(msg.dataset.seq));
+      });
+      dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
+      // Esc closes, from the box too: a search box's own Esc clears its words, and the phone page's
+      // Escape handlers would otherwise get it first.
+      dlg.addEventListener('keydown', e => {
+        if (e.key !== 'Escape') return;
+        e.preventDefault();
+        e.stopPropagation();
+        dlg.close();
+      });
+      dlg.addEventListener('close', () => {
+        clearTimeout(convSearch.timer);
+        clearTimeout(convSearch.wait);
+        convSearch.ref = '';
+      });
+      document.body.appendChild(dlg);
+      return dlg;
+    }
+
+    // The room in front of the reader: the desktop's focused column, else the phone's open room.
+    function convSearchCurrentRoom() {
+      if (typeof deskColumns !== 'undefined' && typeof deskFocus !== 'undefined') {
+        const tab = deskTabFor((deskColumns[deskFocus] || {}).tabKey);
+        return tab && tab.kind === 'conversation' ? tab.key : '';
+      }
+      return typeof convViewId !== 'undefined' && convViewId ? convViewId : '';
+    }
+
+    function convSearchOpen(room) {
+      room = room || convSearchCurrentRoom();
+      const conv = room && readConvIndex().find(c => c.id === room);
+      if (!conv) {
+        if (typeof showToast === 'function') showToast('Open a room to search it.');
+        return;
+      }
+      const dlg = convSearchDialog();
+      // A new room starts from its composer's targets; the same room keeps what was being looked for.
+      if (convSearch.room !== room) {
+        convSearch.room = room;
+        convSearch.q = '';
+        convSearch.starOnly = false;
+        dlg.querySelector('.csr-input').value = '';
+      }
+      convSearch.keys = new Set(convSearchReading(conv).map(m => m.aid));
+      if (!dlg.open) dlg.showModal();
+      const input = dlg.querySelector('.csr-input');
+      input.focus();
+      input.select();
+      convSearchRun();
+    }
+
+    function convSearchChipsHtml(conv) {
+      return convSearchReading(conv).map(m => {
+        const live = agents.find(a => convMemberKey(a) === m.aid);
+        const name = escapeHtml(convMemberName(m.aid, m.label) || m.aid);
+        const on = convSearch.keys.has(m.aid);
+        const color = (live && typeof paneColor === 'function' && paneColor(live)) || 'var(--muted)';
+        return `<button type="button" class="csr-chip" data-aid="${escapeHtml(m.aid)}" aria-pressed="${on}"` +
+          ` style="--who-accent:${color}" title="${on ? 'Leave out' : 'Search'} ${name}">` +
+          `<span class="dot" aria-hidden="true"></span>${name}</button>`;
+      }).join('') || '<span class="csr-note">Every member of this room is hidden.</span>';
+    }
+
+    // Asks, or answers from what is held. Called on every change to the words, chips or star.
+    function convSearchRun() {
+      const dlg = document.getElementById('convSearchDlg');
+      const conv = convSearchRoom();
+      if (!dlg || !dlg.open || !conv) return;
+      clearTimeout(convSearch.wait);
+      convSearch.ref = '';
+      const star = dlg.querySelector('.csr-star');
+      star.setAttribute('aria-pressed', String(convSearch.starOnly));
+      star.textContent = convSearch.starOnly ? '★' : '☆';
+      dlg.querySelector('.csr-who').innerHTML = convSearchChipsHtml(conv);
+      const keys = convSearch.keys;
+      if (!keys.size) { convSearchShow([], ''); return; }
+      if (!convSearch.q) {
+        if (convSearch.starOnly) {
+          convSearchShow(convSearchStarEntries(conv.id, keys), '');
+          return;
+        }
+        convSearchShow(null, `Type to search ${keys.size === 1 ? 'this agent' : `${keys.size} agents`}`
+          + ' over everything the relay recorded. ☆ lists the starred messages.');
+        return;
+      }
+      const msg = {type: 'conv_log', aids: Array.from(keys), grep: convSearch.q,
+                   last: CONV_SEARCH_ROWS, ref: `search:${++convSearch.seq}`};
+      let sent = false;
+      try {
+        if (typeof ws !== 'undefined' && ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify(msg));
+          sent = true;
+        }
+      } catch (e) { sent = false; }
+      if (!sent) { convSearchLocal('Offline: searching what this device holds.'); return; }
+      convSearch.ref = msg.ref;
+      convSearchShow(convSearch.entries, 'Searching…');
+      convSearch.wait = setTimeout(() => {
+        if (convSearch.ref !== msg.ref) return;
+        convSearch.ref = '';
+        convSearchLocal('The relay did not answer: searching what this device holds.');
+      }, CONV_SEARCH_WAIT_MS);
+    }
+
+    function convSearchLocal(note) {
+      const conv = convSearchRoom();
+      if (!conv) return;
+      const held = typeof convLiveEntries === 'function' ? convLiveEntries(Array.from(convSearch.keys)) : [];
+      convSearchShow(convSearchFilter(held, convSearch.q, convSearch.keys, convStarsOf(conv.id),
+                                      convSearch.starOnly), note);
+    }
+
+    // net.js hands over every `conv_log` whose ref is a search's. An answer to an older ask is
+    // dropped: the words have changed since.
+    function convSearchReceive(msg) {
+      if (!msg || msg.ref !== convSearch.ref) return;
+      clearTimeout(convSearch.wait);
+      convSearch.ref = '';
+      const conv = convSearchRoom();
+      if (!conv) return;
+      const order = new Map(Array.from(convSearch.keys).map((k, i) => [k, i]));
+      const turns = (Array.isArray(msg.turns) ? msg.turns : []).filter(t => t && order.has(t.aid));
+      const entries = turns.map(t => convLiveEntry(t, t.aid, order.get(t.aid)));
+      // Again here, literally: the relay's LIKE reads `_` and `%` as wildcards.
+      const kept = convSearchFilter(entries, convSearch.q, convSearch.keys, convStarsOf(conv.id), convSearch.starOnly);
+      convSearchShow(kept, msg.truncated ? `The newest ${kept.length} matches.` : '');
+    }
+
+    // Draws the results, or a note when there are none to draw. `entries` null keeps the note
+    // alone; undefined redraws what is held (a star pressed in the results).
+    function convSearchShow(entries, note) {
+      const dlg = document.getElementById('convSearchDlg');
+      const conv = convSearchRoom();
+      if (!dlg || !conv) return;
+      if (entries === undefined) {
+        if (convSearch.starOnly && !convSearch.q) {
+          entries = convSearchStarEntries(conv.id, convSearch.keys);
+        } else {
+          entries = convSearchFilter(convSearch.entries, '', convSearch.keys, convStarsOf(conv.id),
+                                     convSearch.starOnly);
+        }
+        note = convSearch.note;
+      }
+      convSearch.entries = entries;
+      convSearch.note = note || '';
+      const box = dlg.querySelector('.csr-results');
+      const what = convSearch.starOnly ? 'starred message' : 'message';
+      const said = entries && !note
+        ? `${entries.length || 'No'} ${what}${entries.length === 1 ? '' : 's'}`
+          + (convSearch.q ? ` matching “${convSearch.q}”` : '') + (entries.length ? ' · click one to see it in the thread' : '')
+        : note;
+      dlg.querySelector('.csr-note').textContent = said || '';
+      box.innerHTML = entries && entries.length
+        ? convEntriesHtml(entries, null, false, false, conv, true) : '';
+      if (convSearch.q) convSearchMark(box, convSearch.q);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    // The words, lit where they were found: text nodes inside each bubble's said text.
+    function convSearchMark(box, q) {
+      const needle = q.toLowerCase();
+      box.querySelectorAll('.conv-body').forEach(body => {
+        const walk = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+        const nodes = [];
+        while (walk.nextNode()) nodes.push(walk.currentNode);
+        for (const node of nodes) {
+          const text = node.nodeValue, low = text.toLowerCase();
+          let at = low.indexOf(needle);
+          if (at < 0) continue;
+          const frag = document.createDocumentFragment();
+          let from = 0;
+          while (at >= 0) {
+            frag.appendChild(document.createTextNode(text.slice(from, at)));
+            const mark = document.createElement('mark');
+            mark.className = 'csr-hit';
+            mark.textContent = text.slice(at, at + needle.length);
+            frag.appendChild(mark);
+            from = at + needle.length;
+            at = low.indexOf(needle, from);
+          }
+          frag.appendChild(document.createTextNode(text.slice(from)));
+          node.parentNode.replaceChild(frag, node);
+        }
+      });
+    }
+
+    // The result in its thread: drawn there if the thread holds it, then centred and flashed.
+    function convSearchJump(seq) {
+      const dlg = document.getElementById('convSearchDlg');
+      const room = convSearch.room;
+      const find = () => Array.from(document.querySelectorAll(`.conv-msg[data-seq="${seq}"]`))
+        .find(m => !(dlg && dlg.contains(m)) && m.offsetParent !== null);
+      let msg = find();
+      if (!msg && typeof convDrawn !== 'undefined') {
+        // Held but above the thread's drawn window: open the window over everything held.
+        // The same two redraws convDrawMore makes: the phone's room view and its pane view are
+        // both async, a desktop column paints at once.
+        convDrawn.set(room, Number.MAX_SAFE_INTEGER);
+        const drawn = [typeof renderConvView === 'function' ? renderConvView() : null,
+                       typeof renderConvStandalone === 'function' ? renderConvStandalone(false) : null];
+        const land = () => convSearchLand(find(), dlg);
+        Promise.all(drawn).then(land, land);
+        return;
+      }
+      convSearchLand(msg, dlg);
+    }
+
+    function convSearchLand(msg, dlg) {
+      if (!msg) {
+        if (typeof showToast === 'function') {
+          showToast('This thread does not hold that message. If it is older, use ↑ Load older in the thread.');
+        }
+        return;
+      }
+      if (dlg && dlg.open) dlg.close();
+      msg.scrollIntoView({block: 'center', behavior: 'smooth'});
+      msg.classList.remove('found');
+      void msg.offsetWidth;
+      msg.classList.add('found');
+    }
+
+    // Re-run after a star document arrived from another browser.
+    function convSearchRefresh() {
+      const dlg = document.getElementById('convSearchDlg');
+      if (dlg && dlg.open) convSearchShow();
+    }
+
+    if (typeof document !== 'undefined' && document.addEventListener && window.self === window.top) {
+      document.addEventListener('keydown', e => {
+        if (e.code !== 'KeyF' || !e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+        e.preventDefault();   // a Mac's Alt+F is ƒ, and it must not land in the composer
+        const dlg = document.getElementById('convSearchDlg');
+        if (dlg && dlg.open) dlg.close(); else convSearchOpen();
+      });
     }
 
   </script>
@@ -22047,7 +22565,13 @@ convApplyTint();
       else if (msg.type === 'state_ack') { stateSyncAck(msg); }
       else if (msg.type === 'state_conflict') { stateSyncConflict(msg); }
       else if (msg.type === 'conv_log') {
-        convLiveReceive(msg);
+        // A room search's answer is a filtered window, and conv_live would read it as rows the
+        // record had dropped. conv_search.js asks with a `search:` ref and takes these.
+        if (typeof msg.ref === 'string' && msg.ref.startsWith('search:')) {
+          if (typeof convSearchReceive === 'function') convSearchReceive(msg);
+        } else {
+          convLiveReceive(msg);
+        }
       }
       else if (msg.type === 'preview_ports' || msg.type === 'preview_open'
                || msg.type === 'preview_tunnel' || msg.type === 'preview_register'
@@ -40118,6 +40642,9 @@ convApplyTint();
               '<path d="M8.8 12.2l2.3 2.3 4.3-4.5" />')],
         // The usage planner in a dialog (usage_dialog.js): which account to be on before the next
         // send, without leaving the room. The icon is a gauge.
+        // The room's search and its starred messages (conv_search.js). The icon is a magnifier.
+        ['search', 'Search this room (Alt+F)',
+         icon(15, '<circle cx="11" cy="11" r="6.5" /><path d="M20.5 20.5l-4.9-4.9" />')],
         ['usage', 'Usage: accounts, room and the next switch (Alt+U)', icon(15, '<path d="M2 16.5A10 10 0 0 1 7 7.84" style="stroke:var(--green)"/><path d="M7 7.84a10 10 0 0 1 10 0" style="stroke:var(--orange)"/><path d="M17 7.84A10 10 0 0 1 22 16.5" style="stroke:var(--red)"/><path d="M12 16.5l5-6" /><circle cx="12" cy="16.5" r="1.5" />')],
       ]) + '</div><div class="desk-hang-row">' + deskHangButtons([
         // App preview (app_preview.js): a dev server here or on a linked machine, in a dialog.
@@ -40284,6 +40811,7 @@ convApplyTint();
           ? 'Send guard on: every send asks you to confirm the agent — click to turn it off'
           : 'Ask before every send which agent it goes to';
       }
+      on('search', conv && typeof convSearchOpen === 'function');
       on('usage', conv && typeof usageOpen === 'function');
       on('preview', conv && typeof previewOffered === 'function' && previewOffered());
       on('project', !!deskColumnProject(tab, pane));
@@ -40382,7 +40910,7 @@ convApplyTint();
         let lastClick = 0, lastKey = null;
         body.addEventListener('click', e => {
           const msg = e.target.closest && e.target.closest('.conv-msg, .conv-slot');
-          if (!msg || !msg.dataset.key || e.target.closest('.conv-pick')) return;
+          if (!msg || !msg.dataset.key || e.target.closest('.conv-pick, .conv-star')) return;
           const now = Date.now(), twice = now - lastClick < 400 && lastKey === msg.dataset.key;
           lastClick = twice ? 0 : now;
           lastKey = twice ? null : msg.dataset.key;
@@ -40438,6 +40966,7 @@ convApplyTint();
       if (what === 'para') { convParaToggle(); deskRenderAll(); return; }
       if (what === 'tint') { convToggleTint(); deskRenderAll(); return; }
       if (what === 'guard') { toggleSendGuard(); deskRenderAll(); return; }
+      if (what === 'search') { convSearchOpen(tab.key); return; }
       if (what === 'usage') { usageOpen(); return; }
       if (what === 'preview') { previewOpen(); return; }
       if (what === 'project') {

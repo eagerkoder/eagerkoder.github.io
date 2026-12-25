@@ -298,7 +298,7 @@
   <meta name="theme-color" content="#1a1b26">
   <!-- Stamped by scripts/build.py, exactly as the other two pages' are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-24 07:46 f407630e">
+  <meta name="app-built" content="2026-12-25 11:09 9a271030">
   <!-- Settings' background tint, before first paint; src/app_tint.css draws it. -->
   <script>
     try {
@@ -5606,6 +5606,9 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
       // Commander started from one in a phone has to be staffed the way the desktop wrote it.
       // The relay copies every accepted write to files, so a recipe can be read and versioned.
       recipes: { key: 'herdr_recipes' },
+      // The bubbles starred in each room (conv_search.js). A reference somebody kept, so the phone
+      // and the desktop have to show the same ones.
+      conv_stars: { key: 'herdr_conv_stars' },
     };
 
     // One message per document per burst. Renaming a pair is one edit to the user and several
@@ -5678,6 +5681,7 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
       conversations: { list: 'items' },
       conv_view:     { map: true },
       conv_hidden:   { map: true },
+      conv_stars:    { map: true },
       launcher:      { list: 'items' },
       agent_configs: { list: 'aliases' },
     };
@@ -5947,6 +5951,9 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
       // adopt that follows settles it — dropping the flag here would lose the edit silently, and
       // sending it is the wipe.
       if (stateUnwritable.has(name)) return;
+      // A document the relay did not list is one it does not know: a relay older than this page
+      // answers its put with an error toast on every edit. Kept here, on this device only.
+      if (!(name in stateRev)) return;
       // Read at flush time and not at mark time: a burst of edits sends the final state, and an
       // edit that arrived while the timer was running is already included rather than queued.
       const raw = stateRead(name);
@@ -6035,6 +6042,7 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
       conversations: ['renderConversations', 'renderConvBar', 'renderConvView'],
       conv_view:     ['renderConvBar', 'renderConvView'],
       conv_hidden:   ['renderConvManage', 'renderConvView'],
+      conv_stars:    ['renderConvView', 'convSearchRefresh'],
       launcher:      ['renderLauncher'],
       // render: a stock harness's colour is on every badge of that harness, not only the launcher's.
       agent_configs: ['renderAgentConfigs', 'render'],
@@ -10960,6 +10968,7 @@ function convWebModeOf(conv) {
         catch (e) { /* private mode: this session only */ }
         if (typeof stateSyncMark === 'function') stateSyncMark('conv_view');
       }
+      if (typeof convDropStars === 'function') convDropStars(gone);
     }
 
     // Per conversation, because the same pane can be worth reading in one grouping and noise in
@@ -11797,33 +11806,40 @@ function convWebModeOf(conv) {
       turns.sort((a, b) => (a.turn.at || 0) - (b.turn.at || 0) ||
         (a.turn.seq || 0) - (b.turn.seq || 0));
 
-      return turns.map(({turn: t, key}) => {
-        return {
-          who: CONV_LIVE_USER_KINDS.includes(t.kind) ? 'user' : 'agent',
-          // `text` is the closing message the relay detected. `tail` is the last few lines it kept
-          // when it detected none, which is a worse answer than a message and a much better one
-          // than a blank bubble — the pane tail usually holds the message the profile missed.
-          text: t.text || t.tail || '',
-          // `seen` as well as `at`: every reader goes through convAt, and old records have neither.
-          at: t.at || 0, seen: t.at || 0,
-          at_src: CONV_LIVE_AT_SRC[t.at_src] || 'read',
-          key: key, member: at.has(key) ? at.get(key) : 0,
-          label: t.label || '', agent: t.agent || '',
-          // Who sent it, on the same field the local transcript uses for a transfer. A prompt the
-          // arbitrator delivered sits on the user's side of the thread because that is the side
-          // prompts go on — but nobody typed it, and a reader scrolling back through an unattended
-          // session must be able to tell those two apart (N8).
-          via: t.origin === 'arbitrator' ? 'arbitrator' : undefined,
-          // Where the work landed. The record's own columns, carried through untouched — a turn
-          // that says what an agent did is worth much more next to the branch it did it on. The
-          // host and directory come with them because they are what a commit range is asked for
-          // in: the fingerprint has them, but the entry is what the thread renders from.
-          branch: t.branch || '', commit: t.commit || '',
-          commits: Array.isArray(t.commits) ? t.commits : [],
-          host: t.host || 'local', cwd: t.cwd || '',
-          kind: t.kind, live: true, detail: t.kind === 'agent_detail' || undefined,
-        };
-      }).filter(e => e.text);
+      return turns.map(({turn: t, key}) => convLiveEntry(t, key, at.has(key) ? at.get(key) : 0))
+        .filter(e => e.text);
+    }
+
+    // One record row as a thread entry. Also how the room search (conv_search.js) draws the rows a
+    // grep answered with, which never enter the cache above.
+    function convLiveEntry(t, key, member) {
+      return {
+        who: CONV_LIVE_USER_KINDS.includes(t.kind) ? 'user' : 'agent',
+        // `text` is the closing message the relay detected. `tail` is the last few lines it kept
+        // when it detected none, which is a worse answer than a message and a much better one
+        // than a blank bubble — the pane tail usually holds the message the profile missed.
+        text: t.text || t.tail || '',
+        // `seen` as well as `at`: every reader goes through convAt, and old records have neither.
+        at: t.at || 0, seen: t.at || 0,
+        at_src: CONV_LIVE_AT_SRC[t.at_src] || 'read',
+        key: key, member: member || 0,
+        // The record's row id: what a star is kept under (conv_search.js).
+        seq: t.seq || 0,
+        label: t.label || '', agent: t.agent || '',
+        // Who sent it, on the same field the local transcript uses for a transfer. A prompt the
+        // arbitrator delivered sits on the user's side of the thread because that is the side
+        // prompts go on — but nobody typed it, and a reader scrolling back through an unattended
+        // session must be able to tell those two apart (N8).
+        via: t.origin === 'arbitrator' ? 'arbitrator' : undefined,
+        // Where the work landed. The record's own columns, carried through untouched — a turn
+        // that says what an agent did is worth much more next to the branch it did it on. The
+        // host and directory come with them because they are what a commit range is asked for
+        // in: the fingerprint has them, but the entry is what the thread renders from.
+        branch: t.branch || '', commit: t.commit || '',
+        commits: Array.isArray(t.commits) ? t.commits : [],
+        host: t.host || 'local', cwd: t.cwd || '',
+        kind: t.kind, live: true, detail: t.kind === 'agent_detail' || undefined,
+      };
     }
 
     // --- Where the work landed, as events in the thread ---
@@ -12528,7 +12544,13 @@ function convWebModeOf(conv) {
       else if (msg.type === 'state_ack') { stateSyncAck(msg); }
       else if (msg.type === 'state_conflict') { stateSyncConflict(msg); }
       else if (msg.type === 'conv_log') {
-        convLiveReceive(msg);
+        // A room search's answer is a filtered window, and conv_live would read it as rows the
+        // record had dropped. conv_search.js asks with a `search:` ref and takes these.
+        if (typeof msg.ref === 'string' && msg.ref.startsWith('search:')) {
+          if (typeof convSearchReceive === 'function') convSearchReceive(msg);
+        } else {
+          convLiveReceive(msg);
+        }
       }
       else if (msg.type === 'preview_ports' || msg.type === 'preview_open'
                || msg.type === 'preview_tunnel' || msg.type === 'preview_register'
