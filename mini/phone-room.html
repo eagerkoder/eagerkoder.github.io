@@ -11,7 +11,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-25 12:59 2761da49">
+  <meta name="app-built" content="2026-12-27 10:48 7643f292">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -9600,9 +9600,11 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       width: 100%;
     }
 
+    /* Same face and size as an agent's bubble: a prompt and its answer side by side in two faces
+       read as two sizes of text, since a monospace face sets wider than a proportional one at the
+       same pixel size. */
     .conv-msg.user {
       color: var(--green);
-      font-family: inherit;
     }
 
     /* The bubble a search led to, for four seconds. A thread opened at its middle looks exactly like
@@ -9785,19 +9787,14 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
     }
 
     /* The question that produced this answer, above it and inside the same bubble — the paragraph
-       view. Green, because that is the colour it wore as a bubble of its own, and proportional for
-       the same reason a user bubble is: it is something a person typed, not program output. The
-       rule under it is what makes the pair read as a question and an answer; two blocks of prose
-       with only space between them read as one message that changed voice halfway down. */
+       view. Green, because that is the colour it wore as a bubble of its own, and in the answer's
+       face and size, as a user bubble is. The rule under it is what makes the pair read as a
+       question and an answer; two blocks of prose with only space between them read as one message
+       that changed voice halfway down. */
     .conv-msg.conv-qa .conv-ask {
       display: block;
       position: relative;
       color: var(--green);
-      font-family: inherit;
-      /* A point larger than the answer under it. The question is the shorter half and the one a
-         reader scans a thread by, and at the same size the two halves of the bubble read as one
-         block of text that changes colour halfway down. */
-      font-size: calc(1em + 1px);
       /* Ruled off from the header above it as well as from the answer below it, so the bubble is
          three bands and not a header with a two-tone message under it. The upper rule is the
          bubble's own border colour, the lower one the question's green: the first separates a
@@ -21726,6 +21723,10 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
 
     function handleMessage(msg) {
       if (msg.type === 'error') {
+        if (typeof msg.ref === 'string' && msg.ref.startsWith('search:')) {
+          if (typeof convSearchReceive === 'function') convSearchReceive(msg);
+          return;
+        }
         // A relay older than this client answers state_get with "unknown message type". That is a
         // fact about the relay, not a failure to put in front of the user.
         if (typeof convActivityNoteError === 'function' && convActivityNoteError(msg.message)) return;
@@ -36327,7 +36328,9 @@ function convWebModeOf(conv) {
         // A star, on a bubble the relay's record holds: what it is kept under is the row's id, and
         // a draft or a local transcript entry has none (conv_search.js).
         const star = typeof convStarBtnHtml === 'function' && !group ? convStarBtnHtml(e, conv, stars) : '';
-        const head = `<span class="conv-who">${bar}${time}${mark}${star}${fold}</span>`;
+        const jump = flat && e.seq
+          ? '<button type="button" class="csr-jump" aria-label="Go to message in thread" title="Go to message in thread">↗</button>' : '';
+        const head = `<span class="conv-who">${bar}${time}${mark}${star}${jump}${fold}</span>`;
         // The pane being read is always the right side. Stored member order is conversation
         // history, not a reading preference, and can change when a pair is created or reopened.
         const side = paired && key === me.key ? ' conv-right' : '';
@@ -42453,8 +42456,7 @@ function nlmSourceDelete(source) {
 
     function convLiveDetailOn() { return convLiveState() === 'detail'; }
 
-    function toggleConvLive() {
-      const next = { off: 'on', on: 'detail', detail: 'off' }[convLiveState()];
+    function toggleConvLive(next = { off: 'on', on: 'detail', detail: 'off' }[convLiveState()]) {
       const on = next !== 'off';
       try { localStorage.setItem(CONV_LIVE_KEY, next); }
       catch (e) { /* private mode: this session only */ }
@@ -43299,7 +43301,7 @@ function nlmSourceDelete(source) {
 //
 // A star marks one bubble for later. Kept per room under the record row's id, with a copy of the
 // turn, so the starred list reads without the record behind it and a star on an answer older than
-// the cache still shows. The ★ in the dialog narrows a search to starred bubbles, or with no words
+// the cache still shows. The ★ in the dialog searches the saved copies, or with no words
 // lists them all. Mirrored to the relay as `conv_stars` (state_sync.js), so the phone and the
 // desktop show the same ones.
 
@@ -43311,6 +43313,7 @@ function nlmSourceDelete(source) {
     const CONV_SEARCH_ROWS = 200;
     const CONV_SEARCH_WAIT_MS = 6000;
     const CONV_SEARCH_DEBOUNCE_MS = 250;
+    const CONV_SEARCH_MARKS_PER_MESSAGE = 64;
 
     function convStarsAll() {
       try {
@@ -43388,7 +43391,7 @@ function nlmSourceDelete(source) {
         if (b.dataset.room === room) convStarPaint(b, on);
       });
       // The starred list is what the reader is looking at: an unstarred bubble leaves it.
-      if (convSearch.room === room && convSearch.starOnly) convSearchShow();
+      if (convSearch.room === room && convSearch.starOnly) convSearchRefresh();
       if (window.cue) cue('tick');
     }
 
@@ -43434,9 +43437,12 @@ function nlmSourceDelete(source) {
       const terms = [];
       for (const m of String(q || '').matchAll(/"([^"]+)"|(\S+)/g)) {
         const t = (m[1] || m[2] || '').trim().toLowerCase();
-        if (t && !terms.includes(t)) terms.push(t);
+        if (t && !terms.includes(t)) {
+          terms.push(t);
+          if (terms.length === 8) break;
+        }
       }
-      return terms.slice(0, 8);
+      return terms;
     }
 
     // Edit distance, given up past `max`.
@@ -43494,8 +43500,12 @@ function nlmSourceDelete(source) {
 
     // The starred list itself, off the copies: no record needed to read it.
     function convSearchStarEntries(room, keys) {
-      return Object.values(convStarsOf(room)).filter(s => s && keys.has(s.key))
-        .map(s => Object.assign({live: true, at_src: 'read', seen: s.at}, s))
+      return Object.values(convStarsOf(room))
+        .filter(s => s && Number.isSafeInteger(s.seq) && s.seq > 0 && keys.has(s.key) && typeof s.text === 'string')
+        .map(s => ({seq: s.seq, key: s.key, who: s.who === 'user' ? 'user' : 'agent', text: s.text,
+          at: Number.isFinite(s.at) ? s.at : 0, seen: Number.isFinite(s.at) ? s.at : 0, live: true, at_src: 'read',
+          label: typeof s.label === 'string' ? s.label : '', agent: typeof s.agent === 'string' ? s.agent : '',
+          kind: typeof s.kind === 'string' ? s.kind : ''}))
         .sort((a, b) => (a.at || 0) - (b.at || 0) || (a.seq || 0) - (b.seq || 0));
     }
 
@@ -43520,16 +43530,28 @@ function nlmSourceDelete(source) {
       .csr-head button { background: none; border: none; color: var(--muted); cursor: pointer;
         min-width: 40px; min-height: 40px; border-radius: 6px; font-size: 20px; padding: 0; }
       .csr-head button:hover { color: var(--text); }
-      .csr-head button:focus-visible, .csr-chip:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+      .csr-head button:focus-visible, :is(.csr-chip, .csr-agents):focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
       .csr-head .csr-star[aria-pressed="true"] { color: var(--orange); }
       .csr-who { flex: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px;
-        border-bottom: 1px solid var(--border); }
-      .csr-chip { display: inline-flex; align-items: center; gap: 5px; min-height: 28px; padding: 0 10px;
+        max-height: 25%; overflow: auto; border-bottom: 1px solid var(--border); }
+      :is(.csr-chip, .csr-agents) { display: inline-flex; align-items: center; gap: 5px; min-height: 28px; padding: 0 10px;
         font: inherit; font-size: 0.8rem; color: var(--muted); background: none; cursor: pointer;
-        border: 1px solid var(--border); border-radius: 999px; }
-      .csr-chip .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--who-accent); }
+        border: 1px solid var(--border); border-radius: 999px; max-width: 100%; overflow-wrap: anywhere; }
+      .csr-chip .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--who-accent); }
+      .csr-agents { min-width: 36px; justify-content: center; }
+      @media (pointer: coarse) { :is(.csr-chip, .csr-agents) { min-height: 36px; } }
       .csr-chip[aria-pressed="true"] { color: var(--text); border-color: var(--who-accent);
         background: color-mix(in srgb, var(--who-accent) 12%, transparent); }
+      .csr-menu { position: fixed; z-index: 1; min-width: 180px; max-width: calc(100vw - 16px);
+        box-sizing: border-box; overflow-wrap: anywhere; padding: 4px; display: flex;
+        flex-direction: column; background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+        box-shadow: 0 6px 20px rgba(0,0,0,.4); }
+      .csr-menu[hidden] { display: none; }
+      .csr-menu button { text-align: left; font: inherit; font-size: 0.85rem; color: var(--text);
+        background: none; border: 0; border-radius: 5px; padding: 7px 10px; cursor: pointer; }
+      .csr-menu button:hover, .csr-menu button:focus-visible { background: color-mix(in srgb, var(--text) 10%, transparent);
+        outline: none; }
+      .csr-menu button:disabled { color: var(--muted); cursor: default; background: none; }
       .csr-note { flex: none; padding: 6px 12px; font-size: 0.78rem; color: var(--muted); }
       .csr-note:empty { display: none; }
       .csr-results { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column;
@@ -43539,7 +43561,9 @@ function nlmSourceDelete(source) {
       .csr-more:empty { display: none; }
       .csr-more .conv-older-btn { margin: 0; }
       .csr-results .conv-msg { cursor: pointer; }
-      .csr-results .conv-msg:hover { outline: 1px solid var(--border); }
+      .csr-results .conv-msg:hover, .csr-results .conv-msg:focus-within { outline: 1px solid var(--border); }
+      .csr-jump { flex: none; padding: 0 4px; font: inherit; color: var(--text); cursor: pointer;
+        background: none; border: 0; }
       mark.csr-hit { background: color-mix(in srgb, var(--orange) 40%, transparent); color: inherit;
         border-radius: 2px; }
       .conv-star { flex: none; background: none; border: 0; padding: 0 4px; margin: -2px 0; cursor: pointer;
@@ -43576,7 +43600,8 @@ function nlmSourceDelete(source) {
         + '<button type="button" class="csr-close" title="Close (Esc)" aria-label="Close search">×</button></div>'
         + '<div class="csr-who" role="group" aria-label="Agents searched"></div>'
         + '<div class="csr-note" role="status" aria-live="polite"></div>'
-        + '<div class="csr-results"></div>';
+        + '<div class="csr-results"></div>'
+        + '<div class="csr-menu" role="menu" aria-label="Agents searched" hidden></div>';
       const input = dlg.querySelector('.csr-input');
       input.addEventListener('input', () => {
         convSearch.q = input.value.trim();
@@ -43588,7 +43613,7 @@ function nlmSourceDelete(source) {
         convSearch.timer = setTimeout(convSearchRun, CONV_SEARCH_DEBOUNCE_MS);
       });
       input.addEventListener('keydown', e => {
-        if (e.key !== 'Enter') return;
+        if (e.key !== 'Enter' || e.isComposing) return;
         e.preventDefault();
         clearTimeout(convSearch.timer);
         convSearchRun();
@@ -43598,7 +43623,14 @@ function nlmSourceDelete(source) {
         convSearchRun();
       });
       dlg.querySelector('.csr-close').addEventListener('click', () => dlg.close());
-      dlg.querySelector('.csr-who').addEventListener('click', e => {
+      const who = dlg.querySelector('.csr-who');
+      who.addEventListener('click', e => {
+        const actions = e.target.closest('.csr-agents');
+        if (actions) {
+          const box = actions.getBoundingClientRect();
+          convSearchMenuOpen(actions, box.left, box.bottom);
+          return;
+        }
         const chip = e.target.closest('.csr-chip');
         if (!chip) return;
         const aid = chip.dataset.aid;
@@ -43613,10 +43645,49 @@ function nlmSourceDelete(source) {
         }
         convSearchRun();
       });
+      // The menu lives in the dialog's top layer, with both pointer and keyboard entry points.
+      who.addEventListener('contextmenu', e => {
+        e.preventDefault();
+        const trigger = e.target.closest('.csr-chip') || who.querySelector('.csr-agents');
+        if (!trigger) return;
+        const box = trigger.getBoundingClientRect();
+        convSearchMenuOpen(trigger, e.clientX || box.left, e.clientY || box.bottom);
+      });
+      who.addEventListener('keydown', e => {
+        const trigger = e.target.closest('.csr-chip');
+        if (!trigger || (e.key !== 'ContextMenu' && !(e.shiftKey && e.key === 'F10'))) return;
+        e.preventDefault();
+        const box = trigger.getBoundingClientRect();
+        convSearchMenuOpen(trigger, box.left, box.bottom);
+      });
+      const menu = dlg.querySelector('.csr-menu');
+      menu.addEventListener('click', e => {
+        const btn = e.target.closest('button[data-pick]');
+        if (!btn) return;
+        const conv = convSearchRoom();
+        const all = conv ? convSearchReading(conv).map(m => m.aid) : [];
+        const pick = btn.dataset.pick;
+        convSearch.keys = new Set(pick === 'all' ? all : pick === 'none' ? [] : all.filter(aid => aid === btn.dataset.aid));
+        convSearchMenuClose();
+        convSearchRun();
+      });
+      menu.addEventListener('keydown', e => {
+        const items = Array.from(menu.querySelectorAll('button:not(:disabled)'));
+        const i = items.indexOf(document.activeElement);
+        const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
+        if (step && items.length) {
+          e.preventDefault();
+          items[(i + step + items.length) % items.length].focus();
+        } else if (e.key === 'Tab') {
+          convSearchMenuClose();
+        }
+      });
+      dlg.addEventListener('pointerdown', e => { if (!menu.contains(e.target)) convSearchMenuClose(); });
+      dlg.addEventListener('cancel', e => { if (convSearchMenuClose()) e.preventDefault(); });
       dlg.querySelector('.csr-results').addEventListener('click', e => {
         if (e.target.closest('.csr-older-hits')) { convSearchOlderHits(); return; }
         if (e.target.closest('.csr-fetch')) { convSearchFetch(); return; }
-        if (e.target.closest('button, a')) return;
+        if (e.target.closest('button:not(.csr-jump), a')) return;
         const msg = e.target.closest('.conv-msg');
         if (msg && msg.dataset.seq && !convSearch.timer) convSearchJump(Number(msg.dataset.seq), msg.dataset.key || '');
       });
@@ -43627,10 +43698,14 @@ function nlmSourceDelete(source) {
         if (e.key !== 'Escape') return;
         e.preventDefault();
         e.stopPropagation();
+        if (convSearchMenuClose()) return;
         dlg.close();
       });
       dlg.addEventListener('close', () => {
+        if (dlg.open) return;
+        convSearchMenuClose();
         clearTimeout(convSearch.timer);
+        convSearch.timer = 0;
         clearTimeout(convSearch.wait);
         convSearch.ref = '';
         convSearch.jump = null;
@@ -43639,6 +43714,48 @@ function nlmSourceDelete(source) {
       });
       document.body.appendChild(dlg);
       return dlg;
+    }
+
+    let convSearchMenuTrigger = null;
+
+    function convSearchMenuOpen(trigger, x, y) {
+      const dlg = document.getElementById('convSearchDlg');
+      const conv = convSearchRoom();
+      if (!dlg?.open || !conv) return;
+      convSearchMenuClose();
+      convSearchMenuTrigger = trigger;
+      trigger.setAttribute('aria-expanded', 'true');
+      const aid = trigger.dataset.aid;
+      const menu = dlg.querySelector('.csr-menu');
+      const members = convSearchReading(conv);
+      const keys = convSearch.keys;
+      const item = (pick, label, off) =>
+        `<button type="button" role="menuitem" data-pick="${pick}"${pick === 'only' ? ` data-aid="${escapeHtml(aid)}"` : ''}`
+        + ` tabindex="-1"${off ? ' disabled' : ''}>${label}</button>`;
+      const m = aid && members.find(x => x.aid === aid);
+      const only = m && (keys.size === 1 && keys.has(aid));
+      menu.innerHTML = (m ? item('only', `Only ${escapeHtml(convMemberName(m.aid, m.label) || m.aid)}`, only) : '')
+        + item('all', 'Select all', keys.size === members.length && members.every(x => keys.has(x.aid)))
+        + item('none', 'Deselect all', !keys.size);
+      menu.hidden = false;
+      const box = menu.getBoundingClientRect();
+      menu.style.left = Math.max(4, Math.min(x, window.innerWidth - box.width - 4)) + 'px';
+      menu.style.top = Math.max(4, Math.min(y, window.innerHeight - box.height - 4)) + 'px';
+      menu.querySelector('button:not(:disabled)')?.focus();
+    }
+
+    // True when there was a menu to close, so Esc takes the menu before the dialog.
+    function convSearchMenuClose() {
+      const menu = document.querySelector('#convSearchDlg .csr-menu');
+      if (!menu || menu.hidden) return false;
+      menu.hidden = true;
+      menu.innerHTML = '';
+      if (convSearchMenuTrigger) {
+        convSearchMenuTrigger.setAttribute('aria-expanded', 'false');
+        convSearchMenuTrigger.focus({preventScroll: true});
+        convSearchMenuTrigger = null;
+      }
+      return true;
     }
 
     // The room in front of the reader: the desktop's focused column, else the phone's open room.
@@ -43675,15 +43792,18 @@ function nlmSourceDelete(source) {
     }
 
     function convSearchChipsHtml(conv) {
-      return convSearchReading(conv).map(m => {
+      const chips = convSearchReading(conv).map(m => {
         const live = agents.find(a => convMemberKey(a) === m.aid);
         const name = escapeHtml(convMemberName(m.aid, m.label) || m.aid);
         const on = convSearch.keys.has(m.aid);
         const color = (live && typeof paneColor === 'function' && paneColor(live)) || 'var(--muted)';
         return `<button type="button" class="csr-chip" data-aid="${escapeHtml(m.aid)}" aria-pressed="${on}"` +
-          ` style="--who-accent:${color}" title="${on ? 'Leave out' : 'Search'} ${name}">` +
+          ` aria-haspopup="menu" aria-expanded="false" style="--who-accent:${escapeHtml(color)}" title="${on ? 'Leave out' : 'Search'} ${name}">` +
           `<span class="dot" aria-hidden="true"></span>${name}</button>`;
-      }).join('') || '<span class="csr-note">Every member of this room is hidden.</span>';
+      }).join('');
+      return chips ? chips + '<button type="button" class="csr-agents" aria-label="Agent selection"'
+        + ' aria-haspopup="menu" aria-expanded="false">⋯</button>'
+        : '<span class="csr-note">Every member of this room is hidden.</span>';
     }
 
     // Asks, or answers from what is held. Called on every change to the words, chips or star.
@@ -43705,14 +43825,20 @@ function nlmSourceDelete(source) {
       const star = dlg.querySelector('.csr-star');
       star.setAttribute('aria-pressed', String(convSearch.starOnly));
       star.textContent = convSearch.starOnly ? '★' : '☆';
-      dlg.querySelector('.csr-who').innerHTML = convSearchChipsHtml(conv);
-      const keys = convSearch.keys;
-      if (!keys.size) { convSearchShow([], ''); return; }
+      convSearchMenuClose();
+      const who = dlg.querySelector('.csr-who');
+      const focused = who.contains(document.activeElement) ? document.activeElement : null;
+      const aid = focused?.dataset.aid;
+      who.innerHTML = convSearchChipsHtml(conv);
+      if (focused) Array.from(who.querySelectorAll('button')).find(chip => chip.dataset.aid === aid)?.focus();
+      const reading = new Set(convSearchReading(conv).map(m => m.aid));
+      const keys = convSearch.keys = new Set(Array.from(convSearch.keys).filter(key => reading.has(key)));
+      if (!keys.size) { convSearchShow(null, 'Pick an agent to search.'); return; }
+      if (convSearch.starOnly) {
+        convSearchShow(convSearchStarResults(conv), '');
+        return;
+      }
       if (!convSearch.q) {
-        if (convSearch.starOnly) {
-          convSearchShow(convSearchStarEntries(conv.id, keys), '');
-          return;
-        }
         convSearchShow(null, `Type to search ${keys.size === 1 ? 'this agent' : `${keys.size} agents`}`
           + ' over everything the relay recorded. ☆ lists the starred messages.');
         return;
@@ -43734,6 +43860,11 @@ function nlmSourceDelete(source) {
         convSearch.ref = '';
         convSearchLocal('The relay did not answer: searching what this device holds.');
       }, CONV_SEARCH_WAIT_MS);
+    }
+
+    function convSearchStarResults(conv) {
+      const keys = convSearch.keys;
+      return convSearchFilter(convSearchStarEntries(conv.id, keys), convSearch.q, keys, {}, false);
     }
 
     function convSearchLocal(note) {
@@ -43771,6 +43902,16 @@ function nlmSourceDelete(source) {
       convSearch.ref = '';
       const conv = convSearchRoom();
       if (!conv) return;
+      if (msg.type === 'error') {
+        if (convSearch.append === msg.ref) {
+          convSearch.append = '';
+          convSearch.more = true;
+          convSearchShow(convSearch.entries, 'Could not fetch older matches.', convSearch.marks, true);
+        } else {
+          convSearchLocal('The relay could not search: searching what this device holds.');
+        }
+        return;
+      }
       const order = new Map(Array.from(convSearch.keys).map((k, i) => [k, i]));
       const turns = (Array.isArray(msg.turns) ? msg.turns : []).filter(t => t && order.has(t.aid));
       const entries = turns.map(t => convLiveEntry(t, t.aid, order.get(t.aid)));
@@ -43857,7 +43998,7 @@ function nlmSourceDelete(source) {
       const n = pending.added;
       convSearch.fetched = n ? `${n} older message${n === 1 ? '' : 's'} added` : 'No older messages added';
       if (timedOut) convSearch.fetched += ' · the relay did not finish answering';
-      if (n && convSearch.q && !convSearch.ref && !convSearch.timer && (convSearch.local || convSearch.near || !convSearch.entries?.length)) {
+      if (n && !convSearch.starOnly && convSearch.q && !convSearch.ref && !convSearch.timer && (convSearch.local || convSearch.near || !convSearch.entries?.length)) {
         const conv = convSearchRoom();
         if (convSearch.local) convSearchLocal(convSearch.local);
         else if (conv) convSearchNear(convSearchHeld(), conv);
@@ -43875,7 +44016,7 @@ function nlmSourceDelete(source) {
       const held = typeof convLiveCache !== 'undefined'
         ? keys.reduce((n, key) => n + (convLiveCache.get(key)?.turns.length || 0), 0) : 0;
       const can = typeof convLiveCanLoadOlder === 'function' && convLiveCanLoadOlder(keys, true);
-      if (can && !convSearch.fetching) {
+      if (can && !convSearch.starOnly && !convSearch.fetching) {
         out.push(`<button type="button" class="conv-older-btn csr-fetch"`
           + ' title="Fetch one page of earlier messages for each searched agent">'
           + 'Fetch older into the threads</button>');
@@ -43899,12 +44040,7 @@ function nlmSourceDelete(source) {
       const conv = convSearchRoom();
       if (!dlg || !conv) return;
       if (entries === undefined) {
-        if (convSearch.starOnly && !convSearch.q) {
-          entries = convSearchStarEntries(conv.id, convSearch.keys);
-        } else {
-          entries = convSearchFilter(convSearch.entries, '', convSearch.keys, convStarsOf(conv.id),
-                                     convSearch.starOnly);
-        }
+        entries = convSearch.starOnly ? convSearchStarResults(conv) : convSearch.entries;
         note = convSearch.note;
         marks = convSearch.marks;
       }
@@ -43948,22 +44084,25 @@ function nlmSourceDelete(source) {
         const walk = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
         const nodes = [];
         while (walk.nextNode()) nodes.push(walk.currentNode);
+        // A one-letter search over a long paste can otherwise produce thousands of DOM nodes.
+        let remaining = CONV_SEARCH_MARKS_PER_MESSAGE;
         for (const node of nodes) {
           const text = node.nodeValue;
-          const hits = Array.from(text.matchAll(find)).filter(m => m[0]);
-          if (!hits.length) continue;
-          const frag = document.createDocumentFragment();
-          let from = 0;
-          for (const m of hits) {
+          let frag, from = 0;
+          for (const m of text.matchAll(find)) {
+            frag ||= document.createDocumentFragment();
             frag.appendChild(document.createTextNode(text.slice(from, m.index)));
             const mark = document.createElement('mark');
             mark.className = 'csr-hit';
             mark.textContent = m[0];
             frag.appendChild(mark);
             from = m.index + m[0].length;
+            if (--remaining === 0) break;
           }
+          if (!frag) continue;
           frag.appendChild(document.createTextNode(text.slice(from)));
           node.parentNode.replaceChild(frag, node);
+          if (!remaining) break;
         }
       });
     }
@@ -43979,7 +44118,8 @@ function nlmSourceDelete(source) {
         : document.querySelector(`#deskCols [data-col="${column}"] .desk-pane-body`);
       const find = () => Array.from(thread?.querySelectorAll(`.conv-msg[data-seq="${seq}"]`) || [])
         .find(m => m.offsetParent !== null);
-      if (find()) { convSearchLand(find(), dlg); return; }
+      const drawnMatch = find();
+      if (drawnMatch) { convSearchLand(drawnMatch, dlg); return; }
       // Older than the thread holds: walk the thread back, a window at a time, until it does.
       await convSearchReach(key, seq, dlg, current);
       if (!current()) return;
@@ -43987,6 +44127,9 @@ function nlmSourceDelete(source) {
       // two redraws convDrawMore makes: the phone's room view and its pane view are both async, a
       // desktop column paints at once.
       if (typeof convDrawn !== 'undefined') convDrawn.set(room, Number.MAX_SAFE_INTEGER);
+      const kind = convLiveCache.get(key)?.turns.find(t => t.seq === seq)?.kind;
+      if (kind === 'agent_detail' && !convLiveDetailOn()) toggleConvLive('detail');
+      else if (kind && column == null && !convLiveOn()) toggleConvLive('on');
       const drawn = [typeof renderConvView === 'function' ? renderConvView() : null,
                      typeof renderConvStandalone === 'function' ? renderConvStandalone(false) : null];
       await Promise.all(drawn).catch(() => {});
@@ -43999,6 +44142,15 @@ function nlmSourceDelete(source) {
       if (!key || typeof convLiveOldestSeq !== 'function' || typeof convLiveOlder !== 'function') return false;
       const note = dlg && dlg.querySelector('.csr-note');
       const held = () => convLiveOldestSeq(key);
+      if (!held() && typeof convLiveFetch === 'function') {
+        // A busy peer can fill the shared window. Start this member at its own newest page.
+        convLiveFetch([key], true, true);
+        if (note) note.textContent = 'Fetching messages into the thread…';
+        const asked = Date.now();
+        while (current() && !held() && Date.now() - asked < CONV_SEARCH_WAIT_MS) {
+          await new Promise(done => setTimeout(done, 100));
+        }
+      }
       while (current()) {
         const oldest = held();
         if (oldest && oldest <= seq) return true;
@@ -44033,7 +44185,12 @@ function nlmSourceDelete(source) {
 
     function convSearchRefresh() {
       const dlg = document.getElementById('convSearchDlg');
-      if (dlg && dlg.open) convSearchShow();
+      if (!dlg?.open) return;
+      if (convSearch.starOnly) convSearchShow(undefined, undefined, undefined, true);
+      else {
+        const stars = convStarsOf(convSearch.room);
+        dlg.querySelectorAll('.conv-star').forEach(btn => convStarPaint(btn, !!stars[btn.dataset.seq]));
+      }
     }
 
     if (typeof document !== 'undefined' && document.addEventListener && window.self === window.top) {
