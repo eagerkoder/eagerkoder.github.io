@@ -41,7 +41,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-25 12:58 2761da49">
+  <meta name="app-built" content="2026-12-27 10:35 24db8eb0">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -43561,6 +43561,15 @@ function nlmSourceDelete(source) {
       .csr-chip .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--who-accent); }
       .csr-chip[aria-pressed="true"] { color: var(--text); border-color: var(--who-accent);
         background: color-mix(in srgb, var(--who-accent) 12%, transparent); }
+      .csr-menu { position: fixed; z-index: 1; min-width: 180px; padding: 4px; display: flex;
+        flex-direction: column; background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+        box-shadow: 0 6px 20px rgba(0,0,0,.4); }
+      .csr-menu[hidden] { display: none; }
+      .csr-menu button { text-align: left; font: inherit; font-size: 0.85rem; color: var(--text);
+        background: none; border: 0; border-radius: 5px; padding: 7px 10px; cursor: pointer; }
+      .csr-menu button:hover, .csr-menu button:focus-visible { background: color-mix(in srgb, var(--text) 10%, transparent);
+        outline: none; }
+      .csr-menu button:disabled { color: var(--muted); cursor: default; background: none; }
       .csr-note { flex: none; padding: 6px 12px; font-size: 0.78rem; color: var(--muted); }
       .csr-note:empty { display: none; }
       .csr-results { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column;
@@ -43607,7 +43616,8 @@ function nlmSourceDelete(source) {
         + '<button type="button" class="csr-close" title="Close (Esc)" aria-label="Close search">×</button></div>'
         + '<div class="csr-who" role="group" aria-label="Agents searched"></div>'
         + '<div class="csr-note" role="status" aria-live="polite"></div>'
-        + '<div class="csr-results"></div>';
+        + '<div class="csr-results"></div>'
+        + '<div class="csr-menu" role="menu" aria-label="Agents searched" hidden></div>';
       const input = dlg.querySelector('.csr-input');
       input.addEventListener('input', () => {
         convSearch.q = input.value.trim();
@@ -43644,6 +43654,28 @@ function nlmSourceDelete(source) {
         }
         convSearchRun();
       });
+      // The chips' second button: all, none, or only the one under the pointer. Inside the dialog,
+      // not the desktop's own menu: a modal dialog sits on the top layer, above anything else.
+      dlg.querySelector('.csr-who').addEventListener('contextmenu', e => {
+        e.preventDefault();
+        const chip = e.target.closest('.csr-chip');
+        const box = (chip || e.currentTarget).getBoundingClientRect();
+        // A menu opened from the keyboard has no pointer to stand at.
+        const x = e.clientX || box.left, y = e.clientY || box.bottom;
+        convSearchMenuOpen(chip ? chip.dataset.aid : '', x, y);
+      });
+      const menu = dlg.querySelector('.csr-menu');
+      menu.addEventListener('click', e => {
+        const btn = e.target.closest('button[data-pick]');
+        if (!btn) return;
+        const conv = convSearchRoom();
+        const all = conv ? convSearchReading(conv).map(m => m.aid) : [];
+        const pick = btn.dataset.pick;
+        convSearch.keys = new Set(pick === 'all' ? all : pick === 'none' ? [] : [pick]);
+        convSearchMenuClose();
+        convSearchRun();
+      });
+      dlg.addEventListener('pointerdown', e => { if (!menu.contains(e.target)) convSearchMenuClose(); });
       dlg.querySelector('.csr-results').addEventListener('click', e => {
         if (e.target.closest('.csr-older-hits')) { convSearchOlderHits(); return; }
         if (e.target.closest('.csr-fetch')) { convSearchFetch(); return; }
@@ -43658,9 +43690,11 @@ function nlmSourceDelete(source) {
         if (e.key !== 'Escape') return;
         e.preventDefault();
         e.stopPropagation();
+        if (convSearchMenuClose()) return;
         dlg.close();
       });
       dlg.addEventListener('close', () => {
+        convSearchMenuClose();
         clearTimeout(convSearch.timer);
         clearTimeout(convSearch.wait);
         convSearch.ref = '';
@@ -43670,6 +43704,36 @@ function nlmSourceDelete(source) {
       });
       document.body.appendChild(dlg);
       return dlg;
+    }
+
+    function convSearchMenuOpen(aid, x, y) {
+      const dlg = document.getElementById('convSearchDlg');
+      const conv = convSearchRoom();
+      if (!dlg || !conv) return;
+      const menu = dlg.querySelector('.csr-menu');
+      const members = convSearchReading(conv);
+      const keys = convSearch.keys;
+      const item = (pick, label, off) =>
+        `<button type="button" role="menuitem" data-pick="${escapeHtml(pick)}"${off ? ' disabled' : ''}>${label}</button>`;
+      const m = aid && members.find(x => x.aid === aid);
+      const only = m && (keys.size === 1 && keys.has(aid));
+      menu.innerHTML = (m ? item(aid, `Only ${escapeHtml(convMemberName(m.aid, m.label) || m.aid)}`, only) : '')
+        + item('all', 'Select all', keys.size === members.length && members.every(x => keys.has(x.aid)))
+        + item('none', 'Deselect all', !keys.size);
+      menu.hidden = false;
+      const box = menu.getBoundingClientRect();
+      menu.style.left = Math.max(4, Math.min(x, window.innerWidth - box.width - 4)) + 'px';
+      menu.style.top = Math.max(4, Math.min(y, window.innerHeight - box.height - 4)) + 'px';
+      menu.querySelector('button:not(:disabled)')?.focus();
+    }
+
+    // True when there was a menu to close, so Esc takes the menu before the dialog.
+    function convSearchMenuClose() {
+      const menu = document.querySelector('#convSearchDlg .csr-menu');
+      if (!menu || menu.hidden) return false;
+      menu.hidden = true;
+      menu.innerHTML = '';
+      return true;
     }
 
     // The room in front of the reader: the desktop's focused column, else the phone's open room.
@@ -43738,7 +43802,7 @@ function nlmSourceDelete(source) {
       star.textContent = convSearch.starOnly ? '★' : '☆';
       dlg.querySelector('.csr-who').innerHTML = convSearchChipsHtml(conv);
       const keys = convSearch.keys;
-      if (!keys.size) { convSearchShow([], ''); return; }
+      if (!keys.size) { convSearchShow(null, 'Pick an agent to search.'); return; }
       if (!convSearch.q) {
         if (convSearch.starOnly) {
           convSearchShow(convSearchStarEntries(conv.id, keys), '');
