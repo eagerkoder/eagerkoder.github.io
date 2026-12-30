@@ -37,7 +37,7 @@
   <meta name="theme-color" content="#1a1d22">
   <!-- Stamped by scripts/build.py, exactly as index.html's are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-30 14:33 c55266f5">
+  <meta name="app-built" content="2026-12-30 15:22 dcc7d079">
   <script>
     // A storage namespace for this page, from `?ns=<name>`: another machine's room opened here
     // through this relay (`remote_rooms.js`) is this same app at this same origin, talking to that
@@ -50142,7 +50142,18 @@ function pvMount(root, io = PV_HTTP) {
           pkSignedIn(held, msg);
         }
       };
-      held.sock.onerror = () => { if (pkHeld === held && held.go) pkNote('Could not reach the relay at that address.', true); };
+      // A tap that cannot reach the relay asks the beacon at once, past its backoff: a page back
+      // after hours may be on an address the tunnel left long ago. Face ID needs a fresh tap, so a
+      // new address found is a second tap, not a sign-in by itself.
+      held.sock.onerror = () => {
+        if (pkHeld !== held || !held.go) return;
+        if (!beaconHeld()) { pkNote('Could not reach the relay at that address.', true); return; }
+        pkNote('Could not reach the relay at that address. Looking for its new address…', true);
+        beaconFind(true).then(moved => {
+          pkNote(moved ? 'Found the relay at its new address. Tap Sign in with passkey again.'
+            : 'Could not reach the relay, and its beacon names no newer address.', !moved);
+        });
+      };
       held.sock.onclose = () => {
         if (pkHeld !== held) return;
         pkHeld = null;
@@ -50480,9 +50491,10 @@ function pvMount(root, io = PV_HTTP) {
     let beaconNext = 0, beaconWait = 60000;
     function beaconOpened() { beaconNext = 0; beaconWait = 60000; }
 
-    async function beaconFind() {
+    // `force`: a person's tap, which reads now whatever the backoff says. True when it moved the page.
+    async function beaconFind(force) {
       const b = beaconHeld();
-      if (!b || window.STORAGE_NS || typeof crypto === 'undefined' || !crypto.subtle || Date.now() < beaconNext) return;
+      if (!b || window.STORAGE_NS || typeof crypto === 'undefined' || !crypto.subtle || (!force && Date.now() < beaconNext)) return;
       beaconNext = Date.now() + beaconWait;
       beaconWait = Math.min(beaconWait * 2, 900000);
       const from = localStorage.getItem('herdr_relay_url') || '';
@@ -50509,7 +50521,9 @@ function pvMount(root, io = PV_HTTP) {
         if (!on || now[on] === from) return;
         const pref = localStorage.getItem('herdr_tunnel_provider');
         const to = now[on] || (b.providers.includes(pref) && now[pref]) || b.providers.map(p => now[p]).find(Boolean);
-        if (to && to !== from) moveRelayTo(to, 'Found the new tunnel address — reconnecting…');
+        if (!to || to === from) return;
+        moveRelayTo(to, 'Found the new tunnel address — reconnecting…');
+        return true;
       } catch (e) { /* offline, or not this device's entry: try again later */ }
     }
 
