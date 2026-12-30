@@ -11,7 +11,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-29 03:21 3657ab61">
+  <meta name="app-built" content="2026-12-30 15:29 dcc7d079">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -21400,8 +21400,11 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       return out;
     }
 
+    // The session moves with the address even once it has ended: the ended one is what keeps the
+    // session bar up at the new address, and relayToken() never offers it.
     function moveRelayTo(url, toast) {
-      const session = passkeySession();
+      let session = null;
+      try { session = JSON.parse(localStorage.getItem('herdr_relay_session') || 'null'); } catch (e) { /* none */ }
       if (session && session.url === wsBase && localStorage.getItem('herdr_relay_url') === wsBase)
         localStorage.setItem('herdr_relay_session', JSON.stringify({...session, url}));
       localStorage.setItem('herdr_relay_url', url);
@@ -64574,7 +64577,18 @@ function pvMount(root, io = PV_HTTP) {
           pkSignedIn(held, msg);
         }
       };
-      held.sock.onerror = () => { if (pkHeld === held && held.go) pkNote('Could not reach the relay at that address.', true); };
+      // A tap that cannot reach the relay asks the beacon at once, past its backoff: a page back
+      // after hours may be on an address the tunnel left long ago. Face ID needs a fresh tap, so a
+      // new address found is a second tap, not a sign-in by itself.
+      held.sock.onerror = () => {
+        if (pkHeld !== held || !held.go) return;
+        if (!beaconHeld()) { pkNote('Could not reach the relay at that address.', true); return; }
+        pkNote('Could not reach the relay at that address. Looking for its new address…', true);
+        beaconFind(true).then(moved => {
+          pkNote(moved ? 'Found the relay at its new address. Tap Sign in with passkey again.'
+            : 'Could not reach the relay, and its beacon names no newer address.', !moved);
+        });
+      };
       held.sock.onclose = () => {
         if (pkHeld !== held) return;
         pkHeld = null;
@@ -64912,9 +64926,10 @@ function pvMount(root, io = PV_HTTP) {
     let beaconNext = 0, beaconWait = 60000;
     function beaconOpened() { beaconNext = 0; beaconWait = 60000; }
 
-    async function beaconFind() {
+    // `force`: a person's tap, which reads now whatever the backoff says. True when it moved the page.
+    async function beaconFind(force) {
       const b = beaconHeld();
-      if (!b || window.STORAGE_NS || typeof crypto === 'undefined' || !crypto.subtle || Date.now() < beaconNext) return;
+      if (!b || window.STORAGE_NS || typeof crypto === 'undefined' || !crypto.subtle || (!force && Date.now() < beaconNext)) return;
       beaconNext = Date.now() + beaconWait;
       beaconWait = Math.min(beaconWait * 2, 900000);
       const from = localStorage.getItem('herdr_relay_url') || '';
@@ -64941,7 +64956,9 @@ function pvMount(root, io = PV_HTTP) {
         if (!on || now[on] === from) return;
         const pref = localStorage.getItem('herdr_tunnel_provider');
         const to = now[on] || (b.providers.includes(pref) && now[pref]) || b.providers.map(p => now[p]).find(Boolean);
-        if (to && to !== from) moveRelayTo(to, 'Found the new tunnel address — reconnecting…');
+        if (!to || to === from) return;
+        moveRelayTo(to, 'Found the new tunnel address — reconnecting…');
+        return true;
       } catch (e) { /* offline, or not this device's entry: try again later */ }
     }
 
