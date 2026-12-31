@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#1a1d22">
   <!-- Stamped by scripts/build.py, exactly as index.html's are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-25 12:59 2761da49">
+  <meta name="app-built" content="2026-12-30 17:38 0483f908">
   <script>
     // A storage namespace for this page, from `?ns=<name>`: another machine's room opened here
     // through this relay (`remote_rooms.js`) is this same app at this same origin, talking to that
@@ -1840,8 +1840,7 @@ option {
       /* The measure is the column's. Whoever split this column chose how wide the thread should be
          — that is what splitting one is for — and a cap inside it would leave a strip of empty
          surface down the right of every bubble that no gesture on the page could reclaim. Any cap
-         in `ch` is also a *different* cap per bubble, since a user bubble is set in the
-         proportional face and an agent's in the monospace one. */
+         in `ch` would also move with the conversation-text control rather than the column. */
       font-size: var(--conv-font, 7px);
     }
 
@@ -2464,9 +2463,11 @@ option {
     .desk-conv .conv-slot {
       width: 100%;
     }
+    /* Same face and size as an agent's bubble: a prompt and its answer side by side in two faces
+       read as two sizes of text, since a monospace face sets wider than a proportional one at the
+       same pixel size. */
     .conv-msg.user {
       color: var(--green);
-      font-family: inherit;
     }
     /* A message that is not settled yet: the live draft above a working composer, or backfill read
        off the scrollback. No fill at all rather than a different one — an unfilled bubble against a
@@ -2609,19 +2610,13 @@ option {
 
     /* The question that produced this answer, above it and inside the same bubble — the paragraph
        view, which the column's ¶ switches on. Green, because that is the colour it wore as a
-       bubble of its own, and proportional for the same reason a user bubble is: it is something a
-       person typed, not program output. The rule under it is what makes the pair read as a
-       question and an answer; two blocks of prose with only space between them read as one message
-       that changed voice halfway down. */
+       bubble of its own, and in the answer's face and size, as a user bubble is. The rule under it
+       is what makes the pair read as a question and an answer; two blocks of prose with only space
+       between them read as one message that changed voice halfway down. */
     .conv-msg.conv-qa .conv-ask {
       display: block;
       position: relative;
       color: var(--green);
-      font-family: inherit;
-      /* A point larger than the answer under it. The question is the shorter half and the one a
-         reader scans a thread by, and at the same size the two halves read as one block of text
-         that changes colour halfway down. */
-      font-size: calc(1em + 1px);
       /* Ruled off from the header above it as well as from the answer below it, so the bubble is
          three bands and not a header with a two-tone message under it. The upper rule is the
          bubble's own border colour, the lower one the question's green: the first separates a
@@ -15747,7 +15742,7 @@ function convWebModeOf(conv) {
     // record is what was said, and a record that cut a transferred diff at the length of one
     // `send_text` could not answer "what did I send it". Still bounded — CONV_ENTRY_MAX counts
     // entries, so an unbounded entry would make that ceiling mean nothing.
-    const CONV_TEXT_MAX = 16000, CONV_DEDUPE_WINDOW = 200;
+    const CONV_TEXT_MAX = 64 * 1024, CONV_DEDUPE_WINDOW = 200;
     const CONV_OUTBOX_MAX = 50, CONV_OUTBOX_TTL = 30 * 60 * 1000;
 
     // Gutter glyph, the box side it may sit inside, and the leading space. Same characters as
@@ -20110,7 +20105,9 @@ function markdownHtml(source) {
         // A star, on a bubble the relay's record holds: what it is kept under is the row's id, and
         // a draft or a local transcript entry has none (conv_search.js).
         const star = typeof convStarBtnHtml === 'function' && !group ? convStarBtnHtml(e, conv, stars) : '';
-        const head = `<span class="conv-who">${bar}${time}${mark}${star}${fold}</span>`;
+        const jump = flat && e.seq
+          ? '<button type="button" class="csr-jump" aria-label="Go to message in thread" title="Go to message in thread">↗</button>' : '';
+        const head = `<span class="conv-who">${bar}${time}${mark}${star}${jump}${fold}</span>`;
         // The pane being read is always the right side. Stored member order is conversation
         // history, not a reading preference, and can change when a pair is created or reopened.
         const side = paired && key === me.key ? ' conv-right' : '';
@@ -20817,8 +20814,7 @@ convApplyTint();
 
     function convLiveDetailOn() { return convLiveState() === 'detail'; }
 
-    function toggleConvLive() {
-      const next = { off: 'on', on: 'detail', detail: 'off' }[convLiveState()];
+    function toggleConvLive(next = { off: 'on', on: 'detail', detail: 'off' }[convLiveState()]) {
       const on = next !== 'off';
       try { localStorage.setItem(CONV_LIVE_KEY, next); }
       catch (e) { /* private mode: this session only */ }
@@ -21663,7 +21659,7 @@ convApplyTint();
 //
 // A star marks one bubble for later. Kept per room under the record row's id, with a copy of the
 // turn, so the starred list reads without the record behind it and a star on an answer older than
-// the cache still shows. The ★ in the dialog narrows a search to starred bubbles, or with no words
+// the cache still shows. The ★ in the dialog searches the saved copies, or with no words
 // lists them all. Mirrored to the relay as `conv_stars` (state_sync.js), so the phone and the
 // desktop show the same ones.
 
@@ -21675,6 +21671,7 @@ convApplyTint();
     const CONV_SEARCH_ROWS = 200;
     const CONV_SEARCH_WAIT_MS = 6000;
     const CONV_SEARCH_DEBOUNCE_MS = 250;
+    const CONV_SEARCH_MARKS_PER_MESSAGE = 64;
 
     function convStarsAll() {
       try {
@@ -21752,7 +21749,7 @@ convApplyTint();
         if (b.dataset.room === room) convStarPaint(b, on);
       });
       // The starred list is what the reader is looking at: an unstarred bubble leaves it.
-      if (convSearch.room === room && convSearch.starOnly) convSearchShow();
+      if (convSearch.room === room && convSearch.starOnly) convSearchRefresh();
       if (window.cue) cue('tick');
     }
 
@@ -21798,9 +21795,12 @@ convApplyTint();
       const terms = [];
       for (const m of String(q || '').matchAll(/"([^"]+)"|(\S+)/g)) {
         const t = (m[1] || m[2] || '').trim().toLowerCase();
-        if (t && !terms.includes(t)) terms.push(t);
+        if (t && !terms.includes(t)) {
+          terms.push(t);
+          if (terms.length === 8) break;
+        }
       }
-      return terms.slice(0, 8);
+      return terms;
     }
 
     // Edit distance, given up past `max`.
@@ -21858,8 +21858,12 @@ convApplyTint();
 
     // The starred list itself, off the copies: no record needed to read it.
     function convSearchStarEntries(room, keys) {
-      return Object.values(convStarsOf(room)).filter(s => s && keys.has(s.key))
-        .map(s => Object.assign({live: true, at_src: 'read', seen: s.at}, s))
+      return Object.values(convStarsOf(room))
+        .filter(s => s && Number.isSafeInteger(s.seq) && s.seq > 0 && keys.has(s.key) && typeof s.text === 'string')
+        .map(s => ({seq: s.seq, key: s.key, who: s.who === 'user' ? 'user' : 'agent', text: s.text,
+          at: Number.isFinite(s.at) ? s.at : 0, seen: Number.isFinite(s.at) ? s.at : 0, live: true, at_src: 'read',
+          label: typeof s.label === 'string' ? s.label : '', agent: typeof s.agent === 'string' ? s.agent : '',
+          kind: typeof s.kind === 'string' ? s.kind : ''}))
         .sort((a, b) => (a.at || 0) - (b.at || 0) || (a.seq || 0) - (b.seq || 0));
     }
 
@@ -21884,16 +21888,28 @@ convApplyTint();
       .csr-head button { background: none; border: none; color: var(--muted); cursor: pointer;
         min-width: 40px; min-height: 40px; border-radius: 6px; font-size: 20px; padding: 0; }
       .csr-head button:hover { color: var(--text); }
-      .csr-head button:focus-visible, .csr-chip:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+      .csr-head button:focus-visible, :is(.csr-chip, .csr-agents):focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
       .csr-head .csr-star[aria-pressed="true"] { color: var(--orange); }
       .csr-who { flex: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px;
-        border-bottom: 1px solid var(--border); }
-      .csr-chip { display: inline-flex; align-items: center; gap: 5px; min-height: 28px; padding: 0 10px;
+        max-height: 25%; overflow: auto; border-bottom: 1px solid var(--border); }
+      :is(.csr-chip, .csr-agents) { display: inline-flex; align-items: center; gap: 5px; min-height: 28px; padding: 0 10px;
         font: inherit; font-size: 0.8rem; color: var(--muted); background: none; cursor: pointer;
-        border: 1px solid var(--border); border-radius: 999px; }
-      .csr-chip .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--who-accent); }
+        border: 1px solid var(--border); border-radius: 999px; max-width: 100%; overflow-wrap: anywhere; }
+      .csr-chip .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--who-accent); }
+      .csr-agents { min-width: 36px; justify-content: center; }
+      @media (pointer: coarse) { :is(.csr-chip, .csr-agents) { min-height: 36px; } }
       .csr-chip[aria-pressed="true"] { color: var(--text); border-color: var(--who-accent);
         background: color-mix(in srgb, var(--who-accent) 12%, transparent); }
+      .csr-menu { position: fixed; z-index: 1; min-width: 180px; max-width: calc(100vw - 16px);
+        box-sizing: border-box; overflow-wrap: anywhere; padding: 4px; display: flex;
+        flex-direction: column; background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+        box-shadow: 0 6px 20px rgba(0,0,0,.4); }
+      .csr-menu[hidden] { display: none; }
+      .csr-menu button { text-align: left; font: inherit; font-size: 0.85rem; color: var(--text);
+        background: none; border: 0; border-radius: 5px; padding: 7px 10px; cursor: pointer; }
+      .csr-menu button:hover, .csr-menu button:focus-visible { background: color-mix(in srgb, var(--text) 10%, transparent);
+        outline: none; }
+      .csr-menu button:disabled { color: var(--muted); cursor: default; background: none; }
       .csr-note { flex: none; padding: 6px 12px; font-size: 0.78rem; color: var(--muted); }
       .csr-note:empty { display: none; }
       .csr-results { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column;
@@ -21903,7 +21919,9 @@ convApplyTint();
       .csr-more:empty { display: none; }
       .csr-more .conv-older-btn { margin: 0; }
       .csr-results .conv-msg { cursor: pointer; }
-      .csr-results .conv-msg:hover { outline: 1px solid var(--border); }
+      .csr-results .conv-msg:hover, .csr-results .conv-msg:focus-within { outline: 1px solid var(--border); }
+      .csr-jump { flex: none; padding: 0 4px; font: inherit; color: var(--text); cursor: pointer;
+        background: none; border: 0; }
       mark.csr-hit { background: color-mix(in srgb, var(--orange) 40%, transparent); color: inherit;
         border-radius: 2px; }
       .conv-star { flex: none; background: none; border: 0; padding: 0 4px; margin: -2px 0; cursor: pointer;
@@ -21940,7 +21958,8 @@ convApplyTint();
         + '<button type="button" class="csr-close" title="Close (Esc)" aria-label="Close search">×</button></div>'
         + '<div class="csr-who" role="group" aria-label="Agents searched"></div>'
         + '<div class="csr-note" role="status" aria-live="polite"></div>'
-        + '<div class="csr-results"></div>';
+        + '<div class="csr-results"></div>'
+        + '<div class="csr-menu" role="menu" aria-label="Agents searched" hidden></div>';
       const input = dlg.querySelector('.csr-input');
       input.addEventListener('input', () => {
         convSearch.q = input.value.trim();
@@ -21952,7 +21971,7 @@ convApplyTint();
         convSearch.timer = setTimeout(convSearchRun, CONV_SEARCH_DEBOUNCE_MS);
       });
       input.addEventListener('keydown', e => {
-        if (e.key !== 'Enter') return;
+        if (e.key !== 'Enter' || e.isComposing) return;
         e.preventDefault();
         clearTimeout(convSearch.timer);
         convSearchRun();
@@ -21962,7 +21981,14 @@ convApplyTint();
         convSearchRun();
       });
       dlg.querySelector('.csr-close').addEventListener('click', () => dlg.close());
-      dlg.querySelector('.csr-who').addEventListener('click', e => {
+      const who = dlg.querySelector('.csr-who');
+      who.addEventListener('click', e => {
+        const actions = e.target.closest('.csr-agents');
+        if (actions) {
+          const box = actions.getBoundingClientRect();
+          convSearchMenuOpen(actions, box.left, box.bottom);
+          return;
+        }
         const chip = e.target.closest('.csr-chip');
         if (!chip) return;
         const aid = chip.dataset.aid;
@@ -21977,10 +22003,49 @@ convApplyTint();
         }
         convSearchRun();
       });
+      // The menu lives in the dialog's top layer, with both pointer and keyboard entry points.
+      who.addEventListener('contextmenu', e => {
+        e.preventDefault();
+        const trigger = e.target.closest('.csr-chip') || who.querySelector('.csr-agents');
+        if (!trigger) return;
+        const box = trigger.getBoundingClientRect();
+        convSearchMenuOpen(trigger, e.clientX || box.left, e.clientY || box.bottom);
+      });
+      who.addEventListener('keydown', e => {
+        const trigger = e.target.closest('.csr-chip');
+        if (!trigger || (e.key !== 'ContextMenu' && !(e.shiftKey && e.key === 'F10'))) return;
+        e.preventDefault();
+        const box = trigger.getBoundingClientRect();
+        convSearchMenuOpen(trigger, box.left, box.bottom);
+      });
+      const menu = dlg.querySelector('.csr-menu');
+      menu.addEventListener('click', e => {
+        const btn = e.target.closest('button[data-pick]');
+        if (!btn) return;
+        const conv = convSearchRoom();
+        const all = conv ? convSearchReading(conv).map(m => m.aid) : [];
+        const pick = btn.dataset.pick;
+        convSearch.keys = new Set(pick === 'all' ? all : pick === 'none' ? [] : all.filter(aid => aid === btn.dataset.aid));
+        convSearchMenuClose();
+        convSearchRun();
+      });
+      menu.addEventListener('keydown', e => {
+        const items = Array.from(menu.querySelectorAll('button:not(:disabled)'));
+        const i = items.indexOf(document.activeElement);
+        const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
+        if (step && items.length) {
+          e.preventDefault();
+          items[(i + step + items.length) % items.length].focus();
+        } else if (e.key === 'Tab') {
+          convSearchMenuClose();
+        }
+      });
+      dlg.addEventListener('pointerdown', e => { if (!menu.contains(e.target)) convSearchMenuClose(); });
+      dlg.addEventListener('cancel', e => { if (convSearchMenuClose()) e.preventDefault(); });
       dlg.querySelector('.csr-results').addEventListener('click', e => {
         if (e.target.closest('.csr-older-hits')) { convSearchOlderHits(); return; }
         if (e.target.closest('.csr-fetch')) { convSearchFetch(); return; }
-        if (e.target.closest('button, a')) return;
+        if (e.target.closest('button:not(.csr-jump), a')) return;
         const msg = e.target.closest('.conv-msg');
         if (msg && msg.dataset.seq && !convSearch.timer) convSearchJump(Number(msg.dataset.seq), msg.dataset.key || '');
       });
@@ -21991,10 +22056,14 @@ convApplyTint();
         if (e.key !== 'Escape') return;
         e.preventDefault();
         e.stopPropagation();
+        if (convSearchMenuClose()) return;
         dlg.close();
       });
       dlg.addEventListener('close', () => {
+        if (dlg.open) return;
+        convSearchMenuClose();
         clearTimeout(convSearch.timer);
+        convSearch.timer = 0;
         clearTimeout(convSearch.wait);
         convSearch.ref = '';
         convSearch.jump = null;
@@ -22003,6 +22072,48 @@ convApplyTint();
       });
       document.body.appendChild(dlg);
       return dlg;
+    }
+
+    let convSearchMenuTrigger = null;
+
+    function convSearchMenuOpen(trigger, x, y) {
+      const dlg = document.getElementById('convSearchDlg');
+      const conv = convSearchRoom();
+      if (!dlg?.open || !conv) return;
+      convSearchMenuClose();
+      convSearchMenuTrigger = trigger;
+      trigger.setAttribute('aria-expanded', 'true');
+      const aid = trigger.dataset.aid;
+      const menu = dlg.querySelector('.csr-menu');
+      const members = convSearchReading(conv);
+      const keys = convSearch.keys;
+      const item = (pick, label, off) =>
+        `<button type="button" role="menuitem" data-pick="${pick}"${pick === 'only' ? ` data-aid="${escapeHtml(aid)}"` : ''}`
+        + ` tabindex="-1"${off ? ' disabled' : ''}>${label}</button>`;
+      const m = aid && members.find(x => x.aid === aid);
+      const only = m && (keys.size === 1 && keys.has(aid));
+      menu.innerHTML = (m ? item('only', `Only ${escapeHtml(convMemberName(m.aid, m.label) || m.aid)}`, only) : '')
+        + item('all', 'Select all', keys.size === members.length && members.every(x => keys.has(x.aid)))
+        + item('none', 'Deselect all', !keys.size);
+      menu.hidden = false;
+      const box = menu.getBoundingClientRect();
+      menu.style.left = Math.max(4, Math.min(x, window.innerWidth - box.width - 4)) + 'px';
+      menu.style.top = Math.max(4, Math.min(y, window.innerHeight - box.height - 4)) + 'px';
+      menu.querySelector('button:not(:disabled)')?.focus();
+    }
+
+    // True when there was a menu to close, so Esc takes the menu before the dialog.
+    function convSearchMenuClose() {
+      const menu = document.querySelector('#convSearchDlg .csr-menu');
+      if (!menu || menu.hidden) return false;
+      menu.hidden = true;
+      menu.innerHTML = '';
+      if (convSearchMenuTrigger) {
+        convSearchMenuTrigger.setAttribute('aria-expanded', 'false');
+        convSearchMenuTrigger.focus({preventScroll: true});
+        convSearchMenuTrigger = null;
+      }
+      return true;
     }
 
     // The room in front of the reader: the desktop's focused column, else the phone's open room.
@@ -22039,15 +22150,18 @@ convApplyTint();
     }
 
     function convSearchChipsHtml(conv) {
-      return convSearchReading(conv).map(m => {
+      const chips = convSearchReading(conv).map(m => {
         const live = agents.find(a => convMemberKey(a) === m.aid);
         const name = escapeHtml(convMemberName(m.aid, m.label) || m.aid);
         const on = convSearch.keys.has(m.aid);
         const color = (live && typeof paneColor === 'function' && paneColor(live)) || 'var(--muted)';
         return `<button type="button" class="csr-chip" data-aid="${escapeHtml(m.aid)}" aria-pressed="${on}"` +
-          ` style="--who-accent:${color}" title="${on ? 'Leave out' : 'Search'} ${name}">` +
+          ` aria-haspopup="menu" aria-expanded="false" style="--who-accent:${escapeHtml(color)}" title="${on ? 'Leave out' : 'Search'} ${name}">` +
           `<span class="dot" aria-hidden="true"></span>${name}</button>`;
-      }).join('') || '<span class="csr-note">Every member of this room is hidden.</span>';
+      }).join('');
+      return chips ? chips + '<button type="button" class="csr-agents" aria-label="Agent selection"'
+        + ' aria-haspopup="menu" aria-expanded="false">⋯</button>'
+        : '<span class="csr-note">Every member of this room is hidden.</span>';
     }
 
     // Asks, or answers from what is held. Called on every change to the words, chips or star.
@@ -22069,14 +22183,20 @@ convApplyTint();
       const star = dlg.querySelector('.csr-star');
       star.setAttribute('aria-pressed', String(convSearch.starOnly));
       star.textContent = convSearch.starOnly ? '★' : '☆';
-      dlg.querySelector('.csr-who').innerHTML = convSearchChipsHtml(conv);
-      const keys = convSearch.keys;
-      if (!keys.size) { convSearchShow([], ''); return; }
+      convSearchMenuClose();
+      const who = dlg.querySelector('.csr-who');
+      const focused = who.contains(document.activeElement) ? document.activeElement : null;
+      const aid = focused?.dataset.aid;
+      who.innerHTML = convSearchChipsHtml(conv);
+      if (focused) Array.from(who.querySelectorAll('button')).find(chip => chip.dataset.aid === aid)?.focus();
+      const reading = new Set(convSearchReading(conv).map(m => m.aid));
+      const keys = convSearch.keys = new Set(Array.from(convSearch.keys).filter(key => reading.has(key)));
+      if (!keys.size) { convSearchShow(null, 'Pick an agent to search.'); return; }
+      if (convSearch.starOnly) {
+        convSearchShow(convSearchStarResults(conv), '');
+        return;
+      }
       if (!convSearch.q) {
-        if (convSearch.starOnly) {
-          convSearchShow(convSearchStarEntries(conv.id, keys), '');
-          return;
-        }
         convSearchShow(null, `Type to search ${keys.size === 1 ? 'this agent' : `${keys.size} agents`}`
           + ' over everything the relay recorded. ☆ lists the starred messages.');
         return;
@@ -22098,6 +22218,11 @@ convApplyTint();
         convSearch.ref = '';
         convSearchLocal('The relay did not answer: searching what this device holds.');
       }, CONV_SEARCH_WAIT_MS);
+    }
+
+    function convSearchStarResults(conv) {
+      const keys = convSearch.keys;
+      return convSearchFilter(convSearchStarEntries(conv.id, keys), convSearch.q, keys, {}, false);
     }
 
     function convSearchLocal(note) {
@@ -22135,6 +22260,16 @@ convApplyTint();
       convSearch.ref = '';
       const conv = convSearchRoom();
       if (!conv) return;
+      if (msg.type === 'error') {
+        if (convSearch.append === msg.ref) {
+          convSearch.append = '';
+          convSearch.more = true;
+          convSearchShow(convSearch.entries, 'Could not fetch older matches.', convSearch.marks, true);
+        } else {
+          convSearchLocal('The relay could not search: searching what this device holds.');
+        }
+        return;
+      }
       const order = new Map(Array.from(convSearch.keys).map((k, i) => [k, i]));
       const turns = (Array.isArray(msg.turns) ? msg.turns : []).filter(t => t && order.has(t.aid));
       const entries = turns.map(t => convLiveEntry(t, t.aid, order.get(t.aid)));
@@ -22221,7 +22356,7 @@ convApplyTint();
       const n = pending.added;
       convSearch.fetched = n ? `${n} older message${n === 1 ? '' : 's'} added` : 'No older messages added';
       if (timedOut) convSearch.fetched += ' · the relay did not finish answering';
-      if (n && convSearch.q && !convSearch.ref && !convSearch.timer && (convSearch.local || convSearch.near || !convSearch.entries?.length)) {
+      if (n && !convSearch.starOnly && convSearch.q && !convSearch.ref && !convSearch.timer && (convSearch.local || convSearch.near || !convSearch.entries?.length)) {
         const conv = convSearchRoom();
         if (convSearch.local) convSearchLocal(convSearch.local);
         else if (conv) convSearchNear(convSearchHeld(), conv);
@@ -22239,7 +22374,7 @@ convApplyTint();
       const held = typeof convLiveCache !== 'undefined'
         ? keys.reduce((n, key) => n + (convLiveCache.get(key)?.turns.length || 0), 0) : 0;
       const can = typeof convLiveCanLoadOlder === 'function' && convLiveCanLoadOlder(keys, true);
-      if (can && !convSearch.fetching) {
+      if (can && !convSearch.starOnly && !convSearch.fetching) {
         out.push(`<button type="button" class="conv-older-btn csr-fetch"`
           + ' title="Fetch one page of earlier messages for each searched agent">'
           + 'Fetch older into the threads</button>');
@@ -22263,12 +22398,7 @@ convApplyTint();
       const conv = convSearchRoom();
       if (!dlg || !conv) return;
       if (entries === undefined) {
-        if (convSearch.starOnly && !convSearch.q) {
-          entries = convSearchStarEntries(conv.id, convSearch.keys);
-        } else {
-          entries = convSearchFilter(convSearch.entries, '', convSearch.keys, convStarsOf(conv.id),
-                                     convSearch.starOnly);
-        }
+        entries = convSearch.starOnly ? convSearchStarResults(conv) : convSearch.entries;
         note = convSearch.note;
         marks = convSearch.marks;
       }
@@ -22312,22 +22442,25 @@ convApplyTint();
         const walk = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
         const nodes = [];
         while (walk.nextNode()) nodes.push(walk.currentNode);
+        // A one-letter search over a long paste can otherwise produce thousands of DOM nodes.
+        let remaining = CONV_SEARCH_MARKS_PER_MESSAGE;
         for (const node of nodes) {
           const text = node.nodeValue;
-          const hits = Array.from(text.matchAll(find)).filter(m => m[0]);
-          if (!hits.length) continue;
-          const frag = document.createDocumentFragment();
-          let from = 0;
-          for (const m of hits) {
+          let frag, from = 0;
+          for (const m of text.matchAll(find)) {
+            frag ||= document.createDocumentFragment();
             frag.appendChild(document.createTextNode(text.slice(from, m.index)));
             const mark = document.createElement('mark');
             mark.className = 'csr-hit';
             mark.textContent = m[0];
             frag.appendChild(mark);
             from = m.index + m[0].length;
+            if (--remaining === 0) break;
           }
+          if (!frag) continue;
           frag.appendChild(document.createTextNode(text.slice(from)));
           node.parentNode.replaceChild(frag, node);
+          if (!remaining) break;
         }
       });
     }
@@ -22343,7 +22476,8 @@ convApplyTint();
         : document.querySelector(`#deskCols [data-col="${column}"] .desk-pane-body`);
       const find = () => Array.from(thread?.querySelectorAll(`.conv-msg[data-seq="${seq}"]`) || [])
         .find(m => m.offsetParent !== null);
-      if (find()) { convSearchLand(find(), dlg); return; }
+      const drawnMatch = find();
+      if (drawnMatch) { convSearchLand(drawnMatch, dlg); return; }
       // Older than the thread holds: walk the thread back, a window at a time, until it does.
       await convSearchReach(key, seq, dlg, current);
       if (!current()) return;
@@ -22351,6 +22485,9 @@ convApplyTint();
       // two redraws convDrawMore makes: the phone's room view and its pane view are both async, a
       // desktop column paints at once.
       if (typeof convDrawn !== 'undefined') convDrawn.set(room, Number.MAX_SAFE_INTEGER);
+      const kind = convLiveCache.get(key)?.turns.find(t => t.seq === seq)?.kind;
+      if (kind === 'agent_detail' && !convLiveDetailOn()) toggleConvLive('detail');
+      else if (kind && column == null && !convLiveOn()) toggleConvLive('on');
       const drawn = [typeof renderConvView === 'function' ? renderConvView() : null,
                      typeof renderConvStandalone === 'function' ? renderConvStandalone(false) : null];
       await Promise.all(drawn).catch(() => {});
@@ -22363,6 +22500,15 @@ convApplyTint();
       if (!key || typeof convLiveOldestSeq !== 'function' || typeof convLiveOlder !== 'function') return false;
       const note = dlg && dlg.querySelector('.csr-note');
       const held = () => convLiveOldestSeq(key);
+      if (!held() && typeof convLiveFetch === 'function') {
+        // A busy peer can fill the shared window. Start this member at its own newest page.
+        convLiveFetch([key], true, true);
+        if (note) note.textContent = 'Fetching messages into the thread…';
+        const asked = Date.now();
+        while (current() && !held() && Date.now() - asked < CONV_SEARCH_WAIT_MS) {
+          await new Promise(done => setTimeout(done, 100));
+        }
+      }
       while (current()) {
         const oldest = held();
         if (oldest && oldest <= seq) return true;
@@ -22397,7 +22543,12 @@ convApplyTint();
 
     function convSearchRefresh() {
       const dlg = document.getElementById('convSearchDlg');
-      if (dlg && dlg.open) convSearchShow();
+      if (!dlg?.open) return;
+      if (convSearch.starOnly) convSearchShow(undefined, undefined, undefined, true);
+      else {
+        const stars = convStarsOf(convSearch.room);
+        dlg.querySelectorAll('.conv-star').forEach(btn => convStarPaint(btn, !!stars[btn.dataset.seq]));
+      }
     }
 
     if (typeof document !== 'undefined' && document.addEventListener && window.self === window.top) {
@@ -22484,7 +22635,7 @@ convApplyTint();
     // only by a page that was reaching the relay through a quick tunnel — a LAN page is not on it —
     // and only to another quick tunnel's address, because this moves where the next connection,
     // token and all, is sent.
-    const QUICK_TUNNEL = /^wss:\/\/[a-z0-9-]+\.trycloudflare\.com$/;
+    const QUICK_TUNNEL = /^wss:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)?\.trycloudflare\.com$/;
 
     // The tunnels the relay on this socket runs, from its `tunnel` message: {providers, domain,
     // tunnels}, every address already checked against its provider's pattern. Reset by connect():
@@ -22517,15 +22668,22 @@ convApplyTint();
       return out;
     }
 
+    // The session moves with the address even once it has ended: the ended one is what keeps the
+    // session bar up at the new address, and relayToken() never offers it.
     function moveRelayTo(url, toast) {
-      const session = passkeySession();
-      if (session && session.url === wsBase && localStorage.getItem('herdr_relay_url') === wsBase)
-        localStorage.setItem('herdr_relay_session', JSON.stringify({...session, url}));
+      if (!wsBase || localStorage.getItem('herdr_relay_url') !== wsBase) return false;
+      const session = passkeySession(true);
+      if (session && session.url === wsBase) {
+        const moved = session.exp * 1000 > Date.now() ? {...session, url} : {url, exp: session.exp};
+        localStorage.setItem('herdr_relay_session', JSON.stringify(moved));
+      }
+      if (typeof beaconMoved === 'function') beaconMoved(wsBase, url);
       localStorage.setItem('herdr_relay_url', url);
       const box = document.getElementById('relayUrl');
       if (box) box.value = url;
       showToast(toast, 'ok');
       connect();
+      return true;
     }
 
     // The provider whose address in any of `maps` this page is reaching the relay through, or '' for a LAN,
@@ -22656,10 +22814,10 @@ convApplyTint();
     }
 
     // The session net.js is using, when it is a passkey's: {url, token, exp}, or null.
-    function passkeySession() {
+    function passkeySession(includeEnded = false) {
       try {
         const s = JSON.parse(localStorage.getItem('herdr_relay_session') || 'null');
-        return s && s.exp * 1000 > Date.now() ? s : null;
+        return s && (includeEnded || s.exp * 1000 > Date.now()) ? s : null;
       } catch (e) { return null; }
     }
 
@@ -22795,7 +22953,7 @@ convApplyTint();
           if (ws === socket && !wsOutdated) connect();
         }, lived && !document.hidden ? 0 : 3000);
         // Never reached the address this page holds: the tunnel may have moved while it was away.
-        if (!opened && typeof beaconFind === 'function') beaconFind();
+        if (!opened && typeof beaconFind === 'function') beaconFind(false, url);
       };
       socket.onerror = () => { if (ws === socket) setStatus('disconnected'); };
       socket.onmessage = (e) => {
@@ -22840,6 +22998,10 @@ convApplyTint();
 
     function handleMessage(msg) {
       if (msg.type === 'error') {
+        if (typeof msg.ref === 'string' && msg.ref.startsWith('search:')) {
+          if (typeof convSearchReceive === 'function') convSearchReceive(msg);
+          return;
+        }
         // A relay older than this client answers state_get with "unknown message type". That is a
         // fact about the relay, not a failure to put in front of the user.
         if (typeof convActivityNoteError === 'function' && convActivityNoteError(msg.message)) return;
@@ -23219,6 +23381,7 @@ convApplyTint();
       else if (msg.type === 'tunnel') {
         followTunnel(msg);
         if (typeof machRender === 'function') machRender();
+        if (typeof pkBeaconAuto === 'function') pkBeaconAuto();
       }
       else if (msg.type === 'tunnel_live') {
         window.TUNNEL_LIVE = msg.live || null;
@@ -25527,7 +25690,10 @@ convApplyTint();
     const credentials = inHash ? h : q;
     const urlRelay = credentials.get('relay');
     const validRelay = urlRelay && /^wss?:\/\/[^\s]+$/i.test(urlRelay);
-    if (validRelay) localStorage.setItem('herdr_relay_url', urlRelay);
+    if (validRelay) {
+      if (urlRelay !== localStorage.getItem('herdr_relay_url')) localStorage.removeItem('herdr_relay_token');
+      localStorage.setItem('herdr_relay_url', urlRelay);
+    }
     const urlToken = credentials.get('token');
     if (urlToken) localStorage.setItem('herdr_relay_token', urlToken);
     // A passkey invite (passkey.js): one device, once, so it lives in this tab alone.
@@ -49876,8 +50042,9 @@ function pvMount(root, io = PV_HTTP) {
     // the address it holds, it reads the gist, opens its own entry, and moves there as it would on
     // the relay's own `tunnel` message. The gist holds only ciphertext, and the move carries no
     // more than a followed tunnel does: the session or token this page already shows.
-    const PASSKEY = {begin: null, keys: null, invites: null, beacon: null, confirm: false, confirmUntil: 0, link: '', error: '', note: '', req: 0, wait: {}};
+    const PASSKEY = {begin: null, keys: null, invites: null, beacon: null, sharedToken: false, confirm: false, confirmUntil: 0, link: '', error: '', note: '', req: 0, wait: {}};
     let pkHeld = null;
+    let pkTap = 0;
 
     function passkeySupported() {
       return !window.STORAGE_NS && !!(window.PublicKeyCredential && window.isSecureContext && navigator.credentials)
@@ -49907,6 +50074,12 @@ function pvMount(root, io = PV_HTTP) {
       return cleanRelayUrl(box ? box.value : '') || localStorage.getItem('herdr_relay_url') || '';
     }
 
+    function pkCredentials() {
+      return {selected: localStorage.getItem('herdr_relay_url'),
+        tokenRaw: localStorage.getItem('herdr_relay_token'),
+        sessionRaw: localStorage.getItem('herdr_relay_session')};
+    }
+
     function pkNote(text, bad) {
       const barNote = document.getElementById('sessionBarNote');
       if (barNote) barNote.textContent = text || 'Your passkey session has ended.';
@@ -49932,7 +50105,7 @@ function pvMount(root, io = PV_HTTP) {
         sock = new WebSocket(u.href);
       } catch (e) { return null; }
       const invite = pkInvite();
-      const held = {url, sock, msg: null, go: false,
+      const held = {url, sock, msg: null, go: false, ...pkCredentials(),
                     invite: invite && invite.url === url ? invite.code : ''};
       pkHeld = held;
       held.sock.onmessage = e => {
@@ -49953,7 +50126,24 @@ function pvMount(root, io = PV_HTTP) {
           pkSignedIn(held, msg);
         }
       };
-      held.sock.onerror = () => { if (pkHeld === held && held.go) pkNote('Could not reach the relay at that address.', true); };
+      // A tap that cannot reach the relay asks the beacon at once, past its backoff: a page back
+      // after hours may be on an address the tunnel left long ago. Face ID needs a fresh tap, so a
+      // new address found is a second tap, not a sign-in by itself.
+      held.sock.onerror = () => {
+        if (pkHeld !== held || !held.go || pkSignInUrl() !== held.url) return;
+        if (held.invite) { pkNote('Could not reach the relay for this invite. Ask for a current invite link.', true); return; }
+        if (!pkFollow() || !beaconHeld(held.url) || localStorage.getItem('herdr_relay_url') !== held.url) {
+          pkNote(pkFollow() ? 'Could not reach the relay at that address, and this browser holds no beacon key for it yet. Enter its current address once and sign in: the sign-in gives it one.'
+            : 'Could not reach the relay at that address. Follow tunnel moves is off in Settings ▸ Passkeys, so this browser cannot look up a new one.', true);
+          return;
+        }
+        pkNote('Could not reach the relay at that address. Looking for its new address…', true);
+        beaconFind(true, held.url).then(moved => {
+          if (held.tap !== pkTap || (!moved && pkSignInUrl() !== held.url)) return;
+          pkNote(moved ? 'Found the relay at its new address. Tap Sign in with passkey again.'
+            : 'Could not reach the relay, and its beacon names no newer address.', !moved);
+        });
+      };
       held.sock.onclose = () => {
         if (pkHeld !== held) return;
         pkHeld = null;
@@ -49992,7 +50182,7 @@ function pvMount(root, io = PV_HTTP) {
         attestation: 'none', timeout: 60000,
         excludeCredentials: (m.exclude || []).map(id => ({type: 'public-key', id: pkBytes(id)})),
       }}).then(cred => {
-        if (held !== pkHeld) return;
+        if (!pkSignInCurrent(held)) return;
         if (held.sock.readyState !== 1) throw new Error('the relay stopped waiting; tap again');
         const key = cred.response.getPublicKey && cred.response.getPublicKey();
         if (!key) throw new Error('this browser does not hand over the public key');
@@ -50020,6 +50210,9 @@ function pvMount(root, io = PV_HTTP) {
       if (!url) { pkNote('Enter the relay URL first.', true); return; }
       const held = passkeyPrepare(url);
       if (!held) { pkNote('This page cannot use a passkey.', true); return; }
+      if (held.busy) return;
+      Object.assign(held, pkCredentials());
+      held.tap = ++pkTap;
       held.fromBar = !!fromBar;
       if (held.invite) {
         if (held.create) pkInviteCreate(held);
@@ -50044,12 +50237,16 @@ function pvMount(root, io = PV_HTTP) {
         challenge: pkBytes(msg.challenge), rpId: location.hostname, userVerification: 'required',
         timeout: 60000, allowCredentials: msg.ids.map(id => ({type: 'public-key', id: pkBytes(id)})),
       }}).then(cred => {
-        if (held !== pkHeld || pkSignInUrl() !== held.url) return;
+        if (!pkSignInCurrent(held)) return;
         if (held.sock.readyState !== 1) { pkNote('The relay stopped waiting. Tap again.', true); return; }
         pkNote('Checking…');
+        held.beaconRaw = localStorage.getItem('herdr_beacon');
+        const own = beaconHeld(held.url);
+        held.beaconRequested = pkFollow();
         held.sock.send(JSON.stringify({type: 'passkey_login', id: cred.id,
           clientData: pkB64(cred.response.clientDataJSON), authData: pkB64(cred.response.authenticatorData),
-          signature: pkB64(cred.response.signature)}));
+          signature: pkB64(cred.response.signature),
+          ...(held.beaconRequested ? {beacon: {name: pkDevice(), id: own ? own.id : ''}} : {})}));
       }).catch(e => {
         held.busy = false;
         if (held !== pkHeld) return;
@@ -50058,9 +50255,16 @@ function pvMount(root, io = PV_HTTP) {
       });
     }
 
+    function pkSignInCurrent(held) {
+      return held === pkHeld && pkSignInUrl() === held.url
+        && localStorage.getItem('herdr_relay_url') === held.selected
+        && localStorage.getItem('herdr_relay_token') === held.tokenRaw
+        && localStorage.getItem('herdr_relay_session') === held.sessionRaw;
+    }
+
     function pkSignedIn(held, msg) {
       held.sock.close();
-      if (held !== pkHeld || pkSignInUrl() !== held.url) return;
+      if (!pkSignInCurrent(held) || (msg.ok && !held.tap)) return;
       pkHeld = null;
       pkRenderSignIn();
       if (held.invite && msg.ok) pkInviteDone();
@@ -50069,6 +50273,15 @@ function pvMount(root, io = PV_HTTP) {
       document.getElementById('relayToken').value = '';
       localStorage.setItem('herdr_relay_url', held.url);
       localStorage.setItem('herdr_relay_session', JSON.stringify({url: held.url, token: msg.token, exp: msg.exp}));
+      // The beacon key the sign-in brought, unless another tab changed the key meanwhile.
+      const w = msg.where;
+      if (w && held.beaconRequested && localStorage.getItem('herdr_beacon') === held.beaconRaw
+          && w.gist && w.file && w.id && w.key && Array.isArray(w.providers)) {
+        const b = {id: w.id, url: held.url};
+        if (pkFollow()) Object.assign(b, {gist: w.gist, file: w.file, key: w.key,
+          machine: w.machine, providers: w.providers, domain: w.domain || '', t: 0});
+        localStorage.setItem('herdr_beacon', JSON.stringify(b));
+      }
       const box = document.getElementById('relayUrl');
       if (box) box.value = held.url;
       pkNote('');
@@ -50082,7 +50295,7 @@ function pvMount(root, io = PV_HTTP) {
       return new Promise((resolve, reject) => {
         if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the relay.')); return; }
         const req = 'pk' + (++PASSKEY.req);
-        PASSKEY.wait[req] = resolve;
+        PASSKEY.wait[req] = {resolve, reject};
         ws.send(JSON.stringify({type: 'passkey', req, ...extra}));
       });
     }
@@ -50101,13 +50314,15 @@ function pvMount(root, io = PV_HTTP) {
 
     function passkeyReceive(msg) {
       const done = PASSKEY.wait[msg.req];
+      if (!done) return;
       delete PASSKEY.wait[msg.req];
       if (msg.keys) PASSKEY.keys = msg.keys;
       if (msg.invites) PASSKEY.invites = msg.invites;
       if (msg.beacon) PASSKEY.beacon = msg.beacon;
+      PASSKEY.sharedToken = msg.shared_token === true;
       if ('confirm' in msg) PASSKEY.confirm = !!msg.confirm;
       PASSKEY.error = msg.ok === false ? msg.error || 'The relay refused.' : '';
-      if (done) done(msg);
+      done.resolve(msg);
       passkeyRender();
     }
 
@@ -50155,6 +50370,7 @@ function pvMount(root, io = PV_HTTP) {
           say('Confirmed. Tap what you wanted again within a minute.');
         })
         .catch(e => {
+          if (ws !== socket || socket.readyState !== 1) return;
           say(e && e.name === 'NotAllowedError' ? 'Cancelled, or the page needs another tap.'
             : 'Could not confirm: ' + (e && e.message || e), true);
           passkeyLoad();
@@ -50249,14 +50465,40 @@ function pvMount(root, io = PV_HTTP) {
 
     // --- the beacon ---
 
-    function beaconHeld() {
+    let beaconAdding = null;
+
+    function beaconStored(url) {
       try {
         const b = JSON.parse(localStorage.getItem('herdr_beacon') || 'null');
-        return b && b.gist && b.file && b.id && b.key ? b : null;
+        return b?.id && (!url || b.url === url) ? b : null;
       } catch (e) { return null; }
     }
 
+    function beaconHeld(url) {
+      const b = beaconStored(url);
+      return b?.gist && b.file && b.key ? b : null;
+    }
+
+    // Follow tunnel moves, the Settings ▸ Passkeys checkbox: on unless turned off.
+    function pkFollow() { return localStorage.getItem('herdr_beacon_follow') !== '0'; }
+
+    function beaconMoved(from, to) {
+      const b = beaconStored(from);
+      if (b) localStorage.setItem('herdr_beacon', JSON.stringify({...b, url: to}));
+    }
+
+    function beaconOwn() {
+      const b = beaconStored();
+      return b && (!b.url || b.url === wsBase)
+        && (PASSKEY.beacon?.devices || []).some(d => d.id === b.id) ? b : null;
+    }
+
     function passkeyBeaconAdd() {
+      const url = wsBase, socket = ws;
+      const selected = localStorage.getItem('herdr_relay_url');
+      const current = () => ws === socket && socket?.readyState === 1
+        && localStorage.getItem('herdr_relay_url') === selected && (!selected || url === selected);
+      if (!pkFollow() || !current() || beaconAdding === socket) return;
       if (pkConfirmFirst(passkeyBeaconAdd)) return;
       PASSKEY.note = '';
       const info = typeof tunnelInfo !== 'undefined' ? tunnelInfo : null;
@@ -50265,23 +50507,42 @@ function pvMount(root, io = PV_HTTP) {
         passkeyRender();
         return;
       }
-      passkeyAsk({op: 'beacon_add', name: pkDevice()}).then(m => {
+      const raw = localStorage.getItem('herdr_beacon');
+      const old = beaconOwn();
+      beaconAdding = socket;
+      passkeyAsk({op: 'beacon_add', name: pkDevice(), replace: old?.id}).then(m => {
+        if (!current()) return;
         if (!m.ok || !m.where) return;
-        const old = beaconHeld();
-        localStorage.setItem('herdr_beacon', JSON.stringify({...m.where, providers: info.providers, domain: info.domain, t: 0}));
+        if (!pkFollow()) {
+          const b = beaconStored();
+          if (!b || b.id === old?.id)
+            localStorage.setItem('herdr_beacon', JSON.stringify({id: m.where.id, url}));
+          if (PASSKEY.sharedToken) passkeyBeaconRemove(m.where.id, true);
+          else passkeyRender();
+          return;
+        }
+        if (localStorage.getItem('herdr_beacon') !== raw) return;
+        localStorage.setItem('herdr_beacon', JSON.stringify({...m.where, url, providers: info.providers, domain: info.domain, t: 0}));
         PASSKEY.note = 'This device will find ' + (m.where.machine || 'this relay') + ' after a tunnel move.';
-        // A key this device held before is no use now; the relay stops sealing for it.
-        if (old && old.id !== m.where.id) passkeyAsk({op: 'beacon_remove', id: old.id}).catch(() => {});
         passkeyRender();
-      }).catch(e => { PASSKEY.error = e.message; passkeyRender(); });
+      }).catch(e => {
+        if (!current()) return;
+        PASSKEY.error = e.message;
+        passkeyRender();
+      }).finally(() => {
+        if (beaconAdding === socket) beaconAdding = null;
+      });
     }
 
-    function passkeyBeaconRemove(id) {
-      if (pkConfirmFirst(() => passkeyBeaconRemove(id))) return;
+    function passkeyBeaconRemove(id, whileOff = false) {
+      if (whileOff && pkFollow()) return;
+      if (pkFollow() && beaconOwn()?.id === id) { beaconFollowSet(false); return; }
+      const selected = localStorage.getItem('herdr_relay_url');
+      if (selected && selected !== wsBase) return;
+      if (pkConfirmFirst(() => passkeyBeaconRemove(id, whileOff))) return;
       PASSKEY.note = '';
       passkeyAsk({op: 'beacon_remove', id}).then(m => {
-        const b = beaconHeld();
-        if (m.ok && b && b.id === id) localStorage.removeItem('herdr_beacon');
+        if (m.ok && beaconStored(wsBase)?.id === id) localStorage.removeItem('herdr_beacon');
         passkeyRender();
       }).catch(e => { PASSKEY.error = e.message; passkeyRender(); });
     }
@@ -50291,19 +50552,25 @@ function pvMount(root, io = PV_HTTP) {
     let beaconNext = 0, beaconWait = 60000;
     function beaconOpened() { beaconNext = 0; beaconWait = 60000; }
 
-    async function beaconFind() {
-      const b = beaconHeld();
-      if (!b || window.STORAGE_NS || typeof crypto === 'undefined' || !crypto.subtle || Date.now() < beaconNext) return;
+    // `force`: a person's tap, which reads now whatever the backoff says. True when it moved the page.
+    async function beaconFind(force, from = localStorage.getItem('herdr_relay_url')) {
+      if (!pkFollow() || !from || localStorage.getItem('herdr_relay_url') !== from) return;
+      const raw = localStorage.getItem('herdr_beacon');
+      const b = beaconHeld(from);
+      if (!b || window.STORAGE_NS || typeof crypto === 'undefined' || !crypto.subtle || (!force && Date.now() < beaconNext)) return;
+      const on = b.providers?.find(p => tunnelPattern(p, b.domain)?.test(from));
+      if (!on) return;
       beaconNext = Date.now() + beaconWait;
       beaconWait = Math.min(beaconWait * 2, 900000);
-      const from = localStorage.getItem('herdr_relay_url') || '';
       try {
+        const options = {cache: 'no-store', credentials: 'omit', redirect: 'error',
+          signal: typeof AbortSignal !== 'undefined' ? AbortSignal.timeout?.(10000) : undefined};
         const r = await fetch('https://api.github.com/gists/' + encodeURIComponent(b.gist),
-          {cache: 'no-store', headers: {Accept: 'application/vnd.github+json'}});
+          {...options, headers: {Accept: 'application/vnd.github+json'}});
         if (!r.ok) return;
         const f = ((await r.json()).files || {})[b.file];
         if (!f) return;
-        const text = f.truncated ? await (await fetch(f.raw_url, {cache: 'no-store'})).text() : f.content;
+        const text = f.truncated ? await (await fetch(f.raw_url, options)).text() : f.content;
         const sealed = (JSON.parse(text).devices || {})[b.id];
         if (typeof sealed !== 'string') return;
         const bytes = pkBytes(sealed);
@@ -50312,40 +50579,44 @@ function pvMount(root, io = PV_HTTP) {
           additionalData: new TextEncoder().encode('herdr-where-v1\n' + b.id)}, key, bytes.slice(12));
         const doc = JSON.parse(new TextDecoder().decode(plain));
         // Never back to an older map: a quick tunnel's old name may be someone else's by now.
-        if (!(doc.t >= (b.t || 0))) return;
+        if (!pkFollow() || !Number.isFinite(doc.t) || doc.t < (b.t || 0)
+            || localStorage.getItem('herdr_beacon') !== raw
+            || localStorage.getItem('herdr_relay_url') !== from
+            || (typeof ws !== 'undefined' && ws?.readyState === 1)
+            || (typeof pkSignInUrl === 'function' && pkSignInUrl() !== from)) return;
         const now = validTunnels(doc.tunnels, b.providers, b.domain);
         localStorage.setItem('herdr_beacon', JSON.stringify({...b, t: doc.t}));
-        if ((localStorage.getItem('herdr_relay_url') || '') !== from) return;
-        const on = b.providers.find(p => { const re = tunnelPattern(p, b.domain); return re && re.test(from); });
-        if (!on || now[on] === from) return;
+        if (now[on] === from) return;
         const pref = localStorage.getItem('herdr_tunnel_provider');
         const to = now[on] || (b.providers.includes(pref) && now[pref]) || b.providers.map(p => now[p]).find(Boolean);
-        if (to && to !== from) moveRelayTo(to, 'Found the new tunnel address — reconnecting…');
+        if (!to || to === from) return;
+        return moveRelayTo(to, 'Found the new tunnel address — reconnecting…');
       } catch (e) { /* offline, or not this device's entry: try again later */ }
     }
 
     function beaconRender(esc) {
       const bc = PASSKEY.beacon;
       if (!bc) return '';
-      const mine = beaconHeld();
+      const mine = beaconOwn();
       const rows = (bc.devices || []).map(d => `<li class="passkey-row"><span>${esc(d.name)}${mine && mine.id === d.id ? ' (this device)' : ''}
           <span class="passkey-meta">· added ${esc(new Date(d.added * 1000).toLocaleDateString())}</span></span>
           <button type="button" class="notify-btn" data-id="${esc(d.id)}" onclick="passkeyBeaconRemove(this.dataset.id)"
             aria-label="Stop finding the relay for ${esc(d.name)}">Remove</button></li>`).join('');
-      return `<div class="hint">${bc.on ? 'Find this relay after a tunnel move: the new address is sealed for each device below in a secret gist, readable by that device alone.'
+      const follow = bc.on ? `<label class="hint"><input type="checkbox" id="beaconFollow" ${pkFollow() ? 'checked' : ''}
+          onchange="beaconFollowSet(this.checked)"> Follow tunnel moves: this browser finds the relay again after the tunnel moves while it is away</label>` : '';
+      return `${follow}<div class="hint">${bc.on ? 'Find this relay after a tunnel move: the new address is sealed for each device below in a secret gist, readable by that device alone.'
           : 'Finding this relay after a tunnel move is off: set HERDR_BEACON_GIST and HERDR_BEACON_TOKEN on the machine.'}</div>
         ${rows ? `<ul class="passkey-list" aria-label="Devices that find this relay">${rows}</ul>` : ''}
-        ${bc.on ? `<div class="notify-actions"><button type="button" class="notify-btn" onclick="passkeyBeaconAdd()">${mine && (bc.devices || []).some(d => d.id === mine.id) ? 'Renew this device' : 'Find it from this device'}</button></div>` : ''}`;
+        ${!pkFollow() && mine && !mine.key ? '<div class="hint">Following is off. Use Remove to finish removing this device from the relay.</div>' : ''}
+        ${bc.on && pkFollow() ? `<div class="notify-actions"><button type="button" class="notify-btn" onclick="passkeyBeaconAdd()">${mine ? 'Renew this device' : 'Find it from this device'}</button></div>` : ''}`;
     }
 
     // A passkey session for the stored address that has run out, with no shared token to fall back
     // on: the relay refuses every reconnect, and the page alone would only say offline.
     function pkSessionExpired() {
       if (!passkeySupported() || localStorage.getItem('herdr_relay_token')) return false;
-      try {
-        const s = JSON.parse(localStorage.getItem('herdr_relay_session') || 'null');
-        return !!s && s.url === localStorage.getItem('herdr_relay_url') && s.exp * 1000 <= Date.now();
-      } catch (e) { return false; }
+      const s = passkeySession(true);
+      return !!s && s.url === localStorage.getItem('herdr_relay_url') && s.exp * 1000 <= Date.now();
     }
 
     // The bar that says so, over every screen until the socket is up again. A browser asks for Face
@@ -50376,6 +50647,43 @@ function pvMount(root, io = PV_HTTP) {
       document.body.appendChild(bar);
     }
 
+    // Follow tunnel moves (Settings ▸ Passkeys, on unless turned off): this browser holds a beacon key
+    // for the relay it is on, so a move it misses can be looked up. A passkey sign-in takes the key
+    // in the same Face ID (pkAssert); a socket that shows the token takes one here, unasked. A
+    // session socket would need Face ID again, which only a tap can ask for, so it waits for the
+    // checkbox or the next sign-in.
+    let beaconAutoSocket = null;
+    function pkBeaconAuto() {
+      const info = typeof tunnelInfo !== 'undefined' ? tunnelInfo : null;
+      if (!pkFollow() || !passkeySupported() || typeof ws === 'undefined' || ws?.readyState !== 1
+          || !PASSKEY.beacon?.on || !info || !tunnelOn(info.providers, info.tunnels)) return;
+      const b = beaconOwn();
+      // A pre-upgrade key has no address. Reuse it only once this relay lists its device.
+      if (b?.key && !b.url) localStorage.setItem('herdr_beacon', JSON.stringify({...b, url: wsBase}));
+      if (b?.key || !PASSKEY.sharedToken || beaconAutoSocket === ws) return;
+      beaconAutoSocket = ws;
+      passkeyBeaconAdd();
+    }
+
+    function beaconFollowSet(on) {
+      if (on) {
+        localStorage.removeItem('herdr_beacon_follow');
+        const b = beaconOwn();
+        if (!b?.key) passkeyBeaconAdd();
+        else passkeyRender();
+        return;
+      }
+      localStorage.setItem('herdr_beacon_follow', '0');
+      const b = beaconOwn();
+      localStorage.removeItem('herdr_beacon');
+      // The relay stops sealing for it too; a session confirms that with Face ID first.
+      if (b) {
+        localStorage.setItem('herdr_beacon', JSON.stringify({id: b.id, url: wsBase}));
+        passkeyBeaconRemove(b.id, true);
+      }
+      passkeyRender();
+    }
+
     function pkRenderSignIn() {
       pkSessionBar();
       const btn = document.getElementById('passkeySignIn');
@@ -50393,6 +50701,7 @@ function pvMount(root, io = PV_HTTP) {
     }
 
     function passkeyRender() {
+      pkBeaconAuto();
       const esc = escapeHtml;
       const body = document.getElementById('passkeyBody');
       if (!body) return;
@@ -50440,9 +50749,11 @@ function pvMount(root, io = PV_HTTP) {
       PASSKEY.keys = null;
       PASSKEY.invites = null;
       PASSKEY.beacon = null;
+      PASSKEY.sharedToken = false;
       PASSKEY.confirm = false;
       PASSKEY.confirmUntil = 0;
       PASSKEY.link = '';
+      for (const {reject} of Object.values(PASSKEY.wait)) reject(new Error('The relay connection changed. Try again.'));
       PASSKEY.wait = {};
     }
 

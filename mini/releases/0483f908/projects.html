@@ -268,7 +268,7 @@
   <meta name="theme-color" content="#1a1b26">
   <!-- Stamped by scripts/build.py, exactly as the other two pages' are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-25 12:59 2761da49">
+  <meta name="app-built" content="2026-12-30 17:38 0483f908">
   <!-- Settings' background tint, before first paint; src/app_tint.css draws it. -->
   <script>
     try {
@@ -7840,7 +7840,7 @@ function convWebModeOf(conv) {
     // record is what was said, and a record that cut a transferred diff at the length of one
     // `send_text` could not answer "what did I send it". Still bounded — CONV_ENTRY_MAX counts
     // entries, so an unbounded entry would make that ceiling mean nothing.
-    const CONV_TEXT_MAX = 16000, CONV_DEDUPE_WINDOW = 200;
+    const CONV_TEXT_MAX = 64 * 1024, CONV_DEDUPE_WINDOW = 200;
     const CONV_OUTBOX_MAX = 50, CONV_OUTBOX_TTL = 30 * 60 * 1000;
 
     // Gutter glyph, the box side it may sit inside, and the leading space. Same characters as
@@ -11288,8 +11288,7 @@ function convWebModeOf(conv) {
 
     function convLiveDetailOn() { return convLiveState() === 'detail'; }
 
-    function toggleConvLive() {
-      const next = { off: 'on', on: 'detail', detail: 'off' }[convLiveState()];
+    function toggleConvLive(next = { off: 'on', on: 'detail', detail: 'off' }[convLiveState()]) {
       const on = next !== 'off';
       try { localStorage.setItem(CONV_LIVE_KEY, next); }
       catch (e) { /* private mode: this session only */ }
@@ -12180,7 +12179,7 @@ function convWebModeOf(conv) {
     // only by a page that was reaching the relay through a quick tunnel — a LAN page is not on it —
     // and only to another quick tunnel's address, because this moves where the next connection,
     // token and all, is sent.
-    const QUICK_TUNNEL = /^wss:\/\/[a-z0-9-]+\.trycloudflare\.com$/;
+    const QUICK_TUNNEL = /^wss:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)?\.trycloudflare\.com$/;
 
     // The tunnels the relay on this socket runs, from its `tunnel` message: {providers, domain,
     // tunnels}, every address already checked against its provider's pattern. Reset by connect():
@@ -12213,15 +12212,22 @@ function convWebModeOf(conv) {
       return out;
     }
 
+    // The session moves with the address even once it has ended: the ended one is what keeps the
+    // session bar up at the new address, and relayToken() never offers it.
     function moveRelayTo(url, toast) {
-      const session = passkeySession();
-      if (session && session.url === wsBase && localStorage.getItem('herdr_relay_url') === wsBase)
-        localStorage.setItem('herdr_relay_session', JSON.stringify({...session, url}));
+      if (!wsBase || localStorage.getItem('herdr_relay_url') !== wsBase) return false;
+      const session = passkeySession(true);
+      if (session && session.url === wsBase) {
+        const moved = session.exp * 1000 > Date.now() ? {...session, url} : {url, exp: session.exp};
+        localStorage.setItem('herdr_relay_session', JSON.stringify(moved));
+      }
+      if (typeof beaconMoved === 'function') beaconMoved(wsBase, url);
       localStorage.setItem('herdr_relay_url', url);
       const box = document.getElementById('relayUrl');
       if (box) box.value = url;
       showToast(toast, 'ok');
       connect();
+      return true;
     }
 
     // The provider whose address in any of `maps` this page is reaching the relay through, or '' for a LAN,
@@ -12352,10 +12358,10 @@ function convWebModeOf(conv) {
     }
 
     // The session net.js is using, when it is a passkey's: {url, token, exp}, or null.
-    function passkeySession() {
+    function passkeySession(includeEnded = false) {
       try {
         const s = JSON.parse(localStorage.getItem('herdr_relay_session') || 'null');
-        return s && s.exp * 1000 > Date.now() ? s : null;
+        return s && (includeEnded || s.exp * 1000 > Date.now()) ? s : null;
       } catch (e) { return null; }
     }
 
@@ -12491,7 +12497,7 @@ function convWebModeOf(conv) {
           if (ws === socket && !wsOutdated) connect();
         }, lived && !document.hidden ? 0 : 3000);
         // Never reached the address this page holds: the tunnel may have moved while it was away.
-        if (!opened && typeof beaconFind === 'function') beaconFind();
+        if (!opened && typeof beaconFind === 'function') beaconFind(false, url);
       };
       socket.onerror = () => { if (ws === socket) setStatus('disconnected'); };
       socket.onmessage = (e) => {
@@ -12536,6 +12542,10 @@ function convWebModeOf(conv) {
 
     function handleMessage(msg) {
       if (msg.type === 'error') {
+        if (typeof msg.ref === 'string' && msg.ref.startsWith('search:')) {
+          if (typeof convSearchReceive === 'function') convSearchReceive(msg);
+          return;
+        }
         // A relay older than this client answers state_get with "unknown message type". That is a
         // fact about the relay, not a failure to put in front of the user.
         if (typeof convActivityNoteError === 'function' && convActivityNoteError(msg.message)) return;
@@ -12915,6 +12925,7 @@ function convWebModeOf(conv) {
       else if (msg.type === 'tunnel') {
         followTunnel(msg);
         if (typeof machRender === 'function') machRender();
+        if (typeof pkBeaconAuto === 'function') pkBeaconAuto();
       }
       else if (msg.type === 'tunnel_live') {
         window.TUNNEL_LIVE = msg.live || null;
@@ -13333,7 +13344,10 @@ function convWebModeOf(conv) {
     const credentials = inHash ? h : q;
     const urlRelay = credentials.get('relay');
     const validRelay = urlRelay && /^wss?:\/\/[^\s]+$/i.test(urlRelay);
-    if (validRelay) localStorage.setItem('herdr_relay_url', urlRelay);
+    if (validRelay) {
+      if (urlRelay !== localStorage.getItem('herdr_relay_url')) localStorage.removeItem('herdr_relay_token');
+      localStorage.setItem('herdr_relay_url', urlRelay);
+    }
     const urlToken = credentials.get('token');
     if (urlToken) localStorage.setItem('herdr_relay_token', urlToken);
     // A passkey invite (passkey.js): one device, once, so it lives in this tab alone.
