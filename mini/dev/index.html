@@ -41,7 +41,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-30 16:20 9c145d6a">
+  <meta name="app-built" content="2026-12-30 16:26 18395178">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -19957,7 +19957,10 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
     const credentials = inHash ? h : q;
     const urlRelay = credentials.get('relay');
     const validRelay = urlRelay && /^wss?:\/\/[^\s]+$/i.test(urlRelay);
-    if (validRelay) localStorage.setItem('herdr_relay_url', urlRelay);
+    if (validRelay) {
+      if (urlRelay !== localStorage.getItem('herdr_relay_url')) localStorage.removeItem('herdr_relay_token');
+      localStorage.setItem('herdr_relay_url', urlRelay);
+    }
     const urlToken = credentials.get('token');
     if (urlToken) localStorage.setItem('herdr_relay_token', urlToken);
     // A passkey invite (passkey.js): one device, once, so it lives in this tab alone.
@@ -21434,15 +21437,19 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
     // The session moves with the address even once it has ended: the ended one is what keeps the
     // session bar up at the new address, and relayToken() never offers it.
     function moveRelayTo(url, toast) {
-      let session = null;
-      try { session = JSON.parse(localStorage.getItem('herdr_relay_session') || 'null'); } catch (e) { /* none */ }
-      if (session && session.url === wsBase && localStorage.getItem('herdr_relay_url') === wsBase)
-        localStorage.setItem('herdr_relay_session', JSON.stringify({...session, url}));
+      if (!wsBase || localStorage.getItem('herdr_relay_url') !== wsBase) return false;
+      const session = passkeySession(true);
+      if (session && session.url === wsBase) {
+        const moved = session.exp * 1000 > Date.now() ? {...session, url} : {url, exp: session.exp};
+        localStorage.setItem('herdr_relay_session', JSON.stringify(moved));
+      }
+      if (typeof beaconMoved === 'function') beaconMoved(wsBase, url);
       localStorage.setItem('herdr_relay_url', url);
       const box = document.getElementById('relayUrl');
       if (box) box.value = url;
       showToast(toast, 'ok');
       connect();
+      return true;
     }
 
     // The provider whose address in any of `maps` this page is reaching the relay through, or '' for a LAN,
@@ -21573,10 +21580,10 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
     }
 
     // The session net.js is using, when it is a passkey's: {url, token, exp}, or null.
-    function passkeySession() {
+    function passkeySession(includeEnded = false) {
       try {
         const s = JSON.parse(localStorage.getItem('herdr_relay_session') || 'null');
-        return s && s.exp * 1000 > Date.now() ? s : null;
+        return s && (includeEnded || s.exp * 1000 > Date.now()) ? s : null;
       } catch (e) { return null; }
     }
 
@@ -21712,7 +21719,7 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
           if (ws === socket && !wsOutdated) connect();
         }, lived && !document.hidden ? 0 : 3000);
         // Never reached the address this page holds: the tunnel may have moved while it was away.
-        if (!opened && typeof beaconFind === 'function') beaconFind();
+        if (!opened && typeof beaconFind === 'function') beaconFind(false, url);
       };
       socket.onerror = () => { if (ws === socket) setStatus('disconnected'); };
       socket.onmessage = (e) => {
@@ -64534,6 +64541,7 @@ function pvMount(root, io = PV_HTTP) {
     // more than a followed tunnel does: the session or token this page already shows.
     const PASSKEY = {begin: null, keys: null, invites: null, beacon: null, confirm: false, confirmUntil: 0, link: '', error: '', note: '', req: 0, wait: {}};
     let pkHeld = null;
+    let pkTap = 0;
 
     function passkeySupported() {
       return !window.STORAGE_NS && !!(window.PublicKeyCredential && window.isSecureContext && navigator.credentials)
@@ -64588,7 +64596,7 @@ function pvMount(root, io = PV_HTTP) {
         sock = new WebSocket(u.href);
       } catch (e) { return null; }
       const invite = pkInvite();
-      const held = {url, sock, msg: null, go: false,
+      const held = {url, sock, msg: null, go: false, selected: localStorage.getItem('herdr_relay_url'),
                     invite: invite && invite.url === url ? invite.code : ''};
       pkHeld = held;
       held.sock.onmessage = e => {
@@ -64613,13 +64621,15 @@ function pvMount(root, io = PV_HTTP) {
       // after hours may be on an address the tunnel left long ago. Face ID needs a fresh tap, so a
       // new address found is a second tap, not a sign-in by itself.
       held.sock.onerror = () => {
-        if (pkHeld !== held || !held.go) return;
-        if (!beaconHeld()) {
-          pkNote('Could not reach the relay at that address. This browser holds no beacon key, so it cannot look up a new tunnel address: enter the new address once, and accept the offer to follow tunnel moves.', true);
+        if (pkHeld !== held || !held.go || pkSignInUrl() !== held.url) return;
+        if (held.invite) { pkNote('Could not reach the relay for this invite. Ask for a current invite link.', true); return; }
+        if (!beaconHeld(held.url) || localStorage.getItem('herdr_relay_url') !== held.url) {
+          pkNote('Could not reach the relay at that address. Enter its current address, then enable Follow tunnel moves for this relay.', true);
           return;
         }
         pkNote('Could not reach the relay at that address. Looking for its new address…', true);
-        beaconFind(true).then(moved => {
+        beaconFind(true, held.url).then(moved => {
+          if (held.tap !== pkTap || (!moved && pkSignInUrl() !== held.url)) return;
           pkNote(moved ? 'Found the relay at its new address. Tap Sign in with passkey again.'
             : 'Could not reach the relay, and its beacon names no newer address.', !moved);
         });
@@ -64690,6 +64700,7 @@ function pvMount(root, io = PV_HTTP) {
       if (!url) { pkNote('Enter the relay URL first.', true); return; }
       const held = passkeyPrepare(url);
       if (!held) { pkNote('This page cannot use a passkey.', true); return; }
+      held.tap = ++pkTap;
       held.fromBar = !!fromBar;
       if (held.invite) {
         if (held.create) pkInviteCreate(held);
@@ -64730,7 +64741,8 @@ function pvMount(root, io = PV_HTTP) {
 
     function pkSignedIn(held, msg) {
       held.sock.close();
-      if (held !== pkHeld || pkSignInUrl() !== held.url) return;
+      if (held !== pkHeld || pkSignInUrl() !== held.url
+          || localStorage.getItem('herdr_relay_url') !== held.selected) return;
       pkHeld = null;
       pkRenderSignIn();
       if (held.invite && msg.ok) pkInviteDone();
@@ -64752,7 +64764,7 @@ function pvMount(root, io = PV_HTTP) {
       return new Promise((resolve, reject) => {
         if (!ws || ws.readyState !== 1) { reject(new Error('Not connected to the relay.')); return; }
         const req = 'pk' + (++PASSKEY.req);
-        PASSKEY.wait[req] = resolve;
+        PASSKEY.wait[req] = {resolve, reject};
         ws.send(JSON.stringify({type: 'passkey', req, ...extra}));
       });
     }
@@ -64771,13 +64783,14 @@ function pvMount(root, io = PV_HTTP) {
 
     function passkeyReceive(msg) {
       const done = PASSKEY.wait[msg.req];
+      if (!done) return;
       delete PASSKEY.wait[msg.req];
       if (msg.keys) PASSKEY.keys = msg.keys;
       if (msg.invites) PASSKEY.invites = msg.invites;
       if (msg.beacon) PASSKEY.beacon = msg.beacon;
       if ('confirm' in msg) PASSKEY.confirm = !!msg.confirm;
       PASSKEY.error = msg.ok === false ? msg.error || 'The relay refused.' : '';
-      if (done) done(msg);
+      done.resolve(msg);
       passkeyRender();
     }
 
@@ -64786,9 +64799,9 @@ function pvMount(root, io = PV_HTTP) {
     // action that asked for it once confirmed; an action that opens Face ID itself (passkeyAdd)
     // passes none, since Safari wants a fresh tap for that, and is tapped again. `say` shows a
     // message where the action is (remote_rooms.js passes its own); the default is this section.
-    function pkConfirmFirst(again) {
+    function pkConfirmFirst(again, say) {
       if (PASSKEY.confirmUntil && Date.now() >= PASSKEY.confirmUntil) PASSKEY.confirm = true;
-      return PASSKEY.confirm ? pkStepUp(again) : false;
+      return PASSKEY.confirm ? pkStepUp(again, say) : false;
     }
     function pkStepUp(again, say) {
       say = say || ((text, error) => {
@@ -64825,6 +64838,7 @@ function pvMount(root, io = PV_HTTP) {
           say('Confirmed. Tap what you wanted again within a minute.');
         })
         .catch(e => {
+          if (ws !== socket || socket.readyState !== 1) return;
           say(e && e.name === 'NotAllowedError' ? 'Cancelled, or the page needs another tap.'
             : 'Could not confirm: ' + (e && e.message || e), true);
           passkeyLoad();
@@ -64919,15 +64933,33 @@ function pvMount(root, io = PV_HTTP) {
 
     // --- the beacon ---
 
-    function beaconHeld() {
+    let beaconAdding = null;
+
+    function beaconHeld(url) {
       try {
         const b = JSON.parse(localStorage.getItem('herdr_beacon') || 'null');
-        return b && b.gist && b.file && b.id && b.key ? b : null;
+        return b && b.gist && b.file && b.id && b.key && (!url || b.url === url) ? b : null;
       } catch (e) { return null; }
     }
 
-    function passkeyBeaconAdd() {
-      if (pkConfirmFirst(passkeyBeaconAdd)) return;
+    function beaconMoved(from, to) {
+      const b = beaconHeld(from);
+      if (b) localStorage.setItem('herdr_beacon', JSON.stringify({...b, url: to}));
+      if (localStorage.getItem('herdr_beacon_skip') === from) localStorage.setItem('herdr_beacon_skip', to);
+    }
+
+    function beaconOwn() {
+      const b = beaconHeld();
+      return b && (PASSKEY.beacon?.devices || []).some(d => d.id === b.id) ? b : null;
+    }
+
+    function passkeyBeaconAdd(say) {
+      const url = wsBase, socket = ws;
+      const selected = localStorage.getItem('herdr_relay_url');
+      const current = () => ws === socket && socket?.readyState === 1
+        && localStorage.getItem('herdr_relay_url') === selected && (!selected || url === selected);
+      if (!current() || beaconAdding === socket) return;
+      if (pkConfirmFirst(() => passkeyBeaconAdd(say), say)) return;
       PASSKEY.note = '';
       const info = typeof tunnelInfo !== 'undefined' ? tunnelInfo : null;
       if (!info || !info.providers.length) {
@@ -64935,15 +64967,27 @@ function pvMount(root, io = PV_HTTP) {
         passkeyRender();
         return;
       }
-      passkeyAsk({op: 'beacon_add', name: pkDevice()}).then(m => {
-        if (!m.ok || !m.where) return;
-        const old = beaconHeld();
-        localStorage.setItem('herdr_beacon', JSON.stringify({...m.where, providers: info.providers, domain: info.domain, t: 0}));
+      const raw = localStorage.getItem('herdr_beacon');
+      const old = beaconOwn();
+      beaconAdding = socket;
+      passkeyAsk({op: 'beacon_add', name: pkDevice(), replace: old?.id}).then(m => {
+        if (!current()) return;
+        if (!m.ok || !m.where) { if (say) say(m.error || 'Could not save the beacon key.', true); return; }
+        if (localStorage.getItem('herdr_beacon') !== raw) {
+          if (say) say('The beacon key changed in another tab. Try again.', true);
+          return;
+        }
+        localStorage.setItem('herdr_beacon', JSON.stringify({...m.where, url, providers: info.providers, domain: info.domain, t: 0}));
         PASSKEY.note = 'This device will find ' + (m.where.machine || 'this relay') + ' after a tunnel move.';
-        // A key this device held before is no use now; the relay stops sealing for it.
-        if (old && old.id !== m.where.id) passkeyAsk({op: 'beacon_remove', id: old.id}).catch(() => {});
         passkeyRender();
-      }).catch(e => { PASSKEY.error = e.message; passkeyRender(); });
+      }).catch(e => {
+        if (!current()) return;
+        PASSKEY.error = e.message;
+        passkeyRender();
+        if (say) say(e.message, true);
+      }).finally(() => {
+        if (beaconAdding === socket) beaconAdding = null;
+      });
     }
 
     function passkeyBeaconRemove(id) {
@@ -64962,19 +65006,24 @@ function pvMount(root, io = PV_HTTP) {
     function beaconOpened() { beaconNext = 0; beaconWait = 60000; }
 
     // `force`: a person's tap, which reads now whatever the backoff says. True when it moved the page.
-    async function beaconFind(force) {
-      const b = beaconHeld();
+    async function beaconFind(force, from = localStorage.getItem('herdr_relay_url')) {
+      if (!from || localStorage.getItem('herdr_relay_url') !== from) return;
+      const raw = localStorage.getItem('herdr_beacon');
+      const b = beaconHeld(from);
       if (!b || window.STORAGE_NS || typeof crypto === 'undefined' || !crypto.subtle || (!force && Date.now() < beaconNext)) return;
+      const on = b.providers?.find(p => tunnelPattern(p, b.domain)?.test(from));
+      if (!on) return;
       beaconNext = Date.now() + beaconWait;
       beaconWait = Math.min(beaconWait * 2, 900000);
-      const from = localStorage.getItem('herdr_relay_url') || '';
       try {
+        const options = {cache: 'no-store', credentials: 'omit', redirect: 'error',
+          signal: typeof AbortSignal !== 'undefined' ? AbortSignal.timeout?.(10000) : undefined};
         const r = await fetch('https://api.github.com/gists/' + encodeURIComponent(b.gist),
-          {cache: 'no-store', headers: {Accept: 'application/vnd.github+json'}});
+          {...options, headers: {Accept: 'application/vnd.github+json'}});
         if (!r.ok) return;
         const f = ((await r.json()).files || {})[b.file];
         if (!f) return;
-        const text = f.truncated ? await (await fetch(f.raw_url, {cache: 'no-store'})).text() : f.content;
+        const text = f.truncated ? await (await fetch(f.raw_url, options)).text() : f.content;
         const sealed = (JSON.parse(text).devices || {})[b.id];
         if (typeof sealed !== 'string') return;
         const bytes = pkBytes(sealed);
@@ -64983,17 +65032,18 @@ function pvMount(root, io = PV_HTTP) {
           additionalData: new TextEncoder().encode('herdr-where-v1\n' + b.id)}, key, bytes.slice(12));
         const doc = JSON.parse(new TextDecoder().decode(plain));
         // Never back to an older map: a quick tunnel's old name may be someone else's by now.
-        if (!(doc.t >= (b.t || 0))) return;
+        if (!Number.isFinite(doc.t) || doc.t < (b.t || 0)
+            || localStorage.getItem('herdr_beacon') !== raw
+            || localStorage.getItem('herdr_relay_url') !== from
+            || (typeof ws !== 'undefined' && ws?.readyState === 1)
+            || (typeof pkSignInUrl === 'function' && pkSignInUrl() !== from)) return;
         const now = validTunnels(doc.tunnels, b.providers, b.domain);
         localStorage.setItem('herdr_beacon', JSON.stringify({...b, t: doc.t}));
-        if ((localStorage.getItem('herdr_relay_url') || '') !== from) return;
-        const on = b.providers.find(p => { const re = tunnelPattern(p, b.domain); return re && re.test(from); });
-        if (!on || now[on] === from) return;
+        if (now[on] === from) return;
         const pref = localStorage.getItem('herdr_tunnel_provider');
         const to = now[on] || (b.providers.includes(pref) && now[pref]) || b.providers.map(p => now[p]).find(Boolean);
         if (!to || to === from) return;
-        moveRelayTo(to, 'Found the new tunnel address — reconnecting…');
-        return true;
+        return moveRelayTo(to, 'Found the new tunnel address — reconnecting…');
       } catch (e) { /* offline, or not this device's entry: try again later */ }
     }
 
@@ -65015,10 +65065,8 @@ function pvMount(root, io = PV_HTTP) {
     // on: the relay refuses every reconnect, and the page alone would only say offline.
     function pkSessionExpired() {
       if (!passkeySupported() || localStorage.getItem('herdr_relay_token')) return false;
-      try {
-        const s = JSON.parse(localStorage.getItem('herdr_relay_session') || 'null');
-        return !!s && s.url === localStorage.getItem('herdr_relay_url') && s.exp * 1000 <= Date.now();
-      } catch (e) { return false; }
+      const s = passkeySession(true);
+      return !!s && s.url === localStorage.getItem('herdr_relay_url') && s.exp * 1000 <= Date.now();
     }
 
     // The bar that says so, over every screen until the socket is up again. A browser asks for Face
@@ -65054,9 +65102,14 @@ function pvMount(root, io = PV_HTTP) {
     // being its Face ID; Not now is kept, and Settings ▸ Passkeys still offers it.
     function pkBeaconOffer() {
       const info = typeof tunnelInfo !== 'undefined' ? tunnelInfo : null;
-      const want = typeof ws !== 'undefined' && ws && ws.readyState === 1 && PASSKEY.beacon && PASSKEY.beacon.on
-        && !beaconHeld() && !window.STORAGE_NS && info && info.providers.length && tunnelOn(info.providers, info.tunnels)
-        && !localStorage.getItem('herdr_beacon_skip');
+      const on = passkeySupported() && typeof ws !== 'undefined' && ws?.readyState === 1
+        && PASSKEY.beacon?.on && info && tunnelOn(info.providers, info.tunnels);
+      const b = on && beaconOwn();
+      if (on) {
+        // A pre-upgrade key has no address. Reuse it only once this relay lists its device.
+        if (b && !b.url) localStorage.setItem('herdr_beacon', JSON.stringify({...b, url: wsBase}));
+      }
+      const want = on && !(b && (!b.url || b.url === wsBase)) && localStorage.getItem('herdr_beacon_skip') !== wsBase;
       let bar = document.getElementById('beaconBar');
       if (!want) { if (bar) bar.remove(); return; }
       if (bar) return;
@@ -65068,6 +65121,7 @@ function pvMount(root, io = PV_HTTP) {
         + 'background:var(--accent,#2f6fb5);color:#fff';
       const text = document.createElement('span');
       text.textContent = 'This browser cannot find the relay if the tunnel moves while it is away.';
+      text.setAttribute('aria-live', 'polite');
       const button = (label, onclick) => {
         const b = document.createElement('button');
         b.type = 'button';
@@ -65077,8 +65131,12 @@ function pvMount(root, io = PV_HTTP) {
         b.onclick = onclick;
         return b;
       };
-      bar.append(text, button('Follow tunnel moves', () => passkeyBeaconAdd()),
-        button('Not now', () => { localStorage.setItem('herdr_beacon_skip', '1'); pkBeaconOffer(); }));
+      bar.append(text, button('Follow tunnel moves', () => passkeyBeaconAdd(message => {
+        text.textContent = message;
+      })), button('Not now', () => {
+        localStorage.setItem('herdr_beacon_skip', wsBase);
+        pkBeaconOffer();
+      }));
       document.body.appendChild(bar);
     }
 
@@ -65151,6 +65209,7 @@ function pvMount(root, io = PV_HTTP) {
       PASSKEY.confirm = false;
       PASSKEY.confirmUntil = 0;
       PASSKEY.link = '';
+      for (const {reject} of Object.values(PASSKEY.wait)) reject(new Error('The relay connection changed. Try again.'));
       PASSKEY.wait = {};
     }
 

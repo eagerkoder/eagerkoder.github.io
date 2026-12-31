@@ -298,7 +298,7 @@
   <meta name="theme-color" content="#1a1b26">
   <!-- Stamped by scripts/build.py, exactly as the other two pages' are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-30 16:20 9c145d6a">
+  <meta name="app-built" content="2026-12-30 16:26 18395178">
   <!-- Settings' background tint, before first paint; src/app_tint.css draws it. -->
   <script>
     try {
@@ -12246,15 +12246,19 @@ function convWebModeOf(conv) {
     // The session moves with the address even once it has ended: the ended one is what keeps the
     // session bar up at the new address, and relayToken() never offers it.
     function moveRelayTo(url, toast) {
-      let session = null;
-      try { session = JSON.parse(localStorage.getItem('herdr_relay_session') || 'null'); } catch (e) { /* none */ }
-      if (session && session.url === wsBase && localStorage.getItem('herdr_relay_url') === wsBase)
-        localStorage.setItem('herdr_relay_session', JSON.stringify({...session, url}));
+      if (!wsBase || localStorage.getItem('herdr_relay_url') !== wsBase) return false;
+      const session = passkeySession(true);
+      if (session && session.url === wsBase) {
+        const moved = session.exp * 1000 > Date.now() ? {...session, url} : {url, exp: session.exp};
+        localStorage.setItem('herdr_relay_session', JSON.stringify(moved));
+      }
+      if (typeof beaconMoved === 'function') beaconMoved(wsBase, url);
       localStorage.setItem('herdr_relay_url', url);
       const box = document.getElementById('relayUrl');
       if (box) box.value = url;
       showToast(toast, 'ok');
       connect();
+      return true;
     }
 
     // The provider whose address in any of `maps` this page is reaching the relay through, or '' for a LAN,
@@ -12385,10 +12389,10 @@ function convWebModeOf(conv) {
     }
 
     // The session net.js is using, when it is a passkey's: {url, token, exp}, or null.
-    function passkeySession() {
+    function passkeySession(includeEnded = false) {
       try {
         const s = JSON.parse(localStorage.getItem('herdr_relay_session') || 'null');
-        return s && s.exp * 1000 > Date.now() ? s : null;
+        return s && (includeEnded || s.exp * 1000 > Date.now()) ? s : null;
       } catch (e) { return null; }
     }
 
@@ -12524,7 +12528,7 @@ function convWebModeOf(conv) {
           if (ws === socket && !wsOutdated) connect();
         }, lived && !document.hidden ? 0 : 3000);
         // Never reached the address this page holds: the tunnel may have moved while it was away.
-        if (!opened && typeof beaconFind === 'function') beaconFind();
+        if (!opened && typeof beaconFind === 'function') beaconFind(false, url);
       };
       socket.onerror = () => { if (ws === socket) setStatus('disconnected'); };
       socket.onmessage = (e) => {
@@ -13371,7 +13375,10 @@ function convWebModeOf(conv) {
     const credentials = inHash ? h : q;
     const urlRelay = credentials.get('relay');
     const validRelay = urlRelay && /^wss?:\/\/[^\s]+$/i.test(urlRelay);
-    if (validRelay) localStorage.setItem('herdr_relay_url', urlRelay);
+    if (validRelay) {
+      if (urlRelay !== localStorage.getItem('herdr_relay_url')) localStorage.removeItem('herdr_relay_token');
+      localStorage.setItem('herdr_relay_url', urlRelay);
+    }
     const urlToken = credentials.get('token');
     if (urlToken) localStorage.setItem('herdr_relay_token', urlToken);
     // A passkey invite (passkey.js): one device, once, so it lives in this tab alone.
