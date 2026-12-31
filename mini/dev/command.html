@@ -37,7 +37,7 @@
   <meta name="theme-color" content="#1a1d22">
   <!-- Stamped by scripts/build.py, exactly as index.html's are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-30 16:26 18395178">
+  <meta name="app-built" content="2026-12-30 17:30 c52b5ba6">
   <script>
     // A storage namespace for this page, from `?ns=<name>`: another machine's room opened here
     // through this relay (`remote_rooms.js`) is this same app at this same origin, talking to that
@@ -23412,7 +23412,7 @@ convApplyTint();
       else if (msg.type === 'tunnel') {
         followTunnel(msg);
         if (typeof machRender === 'function') machRender();
-        if (typeof pkBeaconOffer === 'function') pkBeaconOffer();
+        if (typeof pkBeaconAuto === 'function') pkBeaconAuto();
       }
       else if (msg.type === 'tunnel_live') {
         window.TUNNEL_LIVE = msg.live || null;
@@ -50158,7 +50158,8 @@ function pvMount(root, io = PV_HTTP) {
         if (pkHeld !== held || !held.go || pkSignInUrl() !== held.url) return;
         if (held.invite) { pkNote('Could not reach the relay for this invite. Ask for a current invite link.', true); return; }
         if (!beaconHeld(held.url) || localStorage.getItem('herdr_relay_url') !== held.url) {
-          pkNote('Could not reach the relay at that address. Enter its current address, then enable Follow tunnel moves for this relay.', true);
+          pkNote(pkFollow() ? 'Could not reach the relay at that address, and this browser holds no beacon key for it yet. Enter its current address once and sign in: the sign-in gives it one.'
+            : 'Could not reach the relay at that address. Follow tunnel moves is off in Settings ▸ Passkeys, so this browser cannot look up a new one.', true);
           return;
         }
         pkNote('Could not reach the relay at that address. Looking for its new address…', true);
@@ -50262,9 +50263,12 @@ function pvMount(root, io = PV_HTTP) {
         if (held !== pkHeld || pkSignInUrl() !== held.url) return;
         if (held.sock.readyState !== 1) { pkNote('The relay stopped waiting. Tap again.', true); return; }
         pkNote('Checking…');
+        held.beaconRaw = localStorage.getItem('herdr_beacon');
+        const own = beaconHeld(held.url);
         held.sock.send(JSON.stringify({type: 'passkey_login', id: cred.id,
           clientData: pkB64(cred.response.clientDataJSON), authData: pkB64(cred.response.authenticatorData),
-          signature: pkB64(cred.response.signature)}));
+          signature: pkB64(cred.response.signature),
+          ...(pkFollow() ? {beacon: {name: pkDevice(), id: own ? own.id : ''}} : {})}));
       }).catch(e => {
         held.busy = false;
         if (held !== pkHeld) return;
@@ -50285,6 +50289,12 @@ function pvMount(root, io = PV_HTTP) {
       document.getElementById('relayToken').value = '';
       localStorage.setItem('herdr_relay_url', held.url);
       localStorage.setItem('herdr_relay_session', JSON.stringify({url: held.url, token: msg.token, exp: msg.exp}));
+      // The beacon key the sign-in brought, unless another tab changed the key meanwhile.
+      const w = msg.where;
+      if (w && pkFollow() && localStorage.getItem('herdr_beacon') === (held.beaconRaw ?? null)
+          && w.gist && w.file && w.id && w.key && Array.isArray(w.providers))
+        localStorage.setItem('herdr_beacon', JSON.stringify({gist: w.gist, file: w.file, id: w.id, key: w.key,
+          machine: w.machine, url: held.url, providers: w.providers, domain: w.domain || '', t: 0}));
       const box = document.getElementById('relayUrl');
       if (box) box.value = held.url;
       pkNote('');
@@ -50476,10 +50486,12 @@ function pvMount(root, io = PV_HTTP) {
       } catch (e) { return null; }
     }
 
+    // Follow tunnel moves, the Settings ▸ Passkeys checkbox: on unless turned off.
+    function pkFollow() { return localStorage.getItem('herdr_beacon_follow') !== '0'; }
+
     function beaconMoved(from, to) {
       const b = beaconHeld(from);
       if (b) localStorage.setItem('herdr_beacon', JSON.stringify({...b, url: to}));
-      if (localStorage.getItem('herdr_beacon_skip') === from) localStorage.setItem('herdr_beacon_skip', to);
     }
 
     function beaconOwn() {
@@ -50541,7 +50553,7 @@ function pvMount(root, io = PV_HTTP) {
 
     // `force`: a person's tap, which reads now whatever the backoff says. True when it moved the page.
     async function beaconFind(force, from = localStorage.getItem('herdr_relay_url')) {
-      if (!from || localStorage.getItem('herdr_relay_url') !== from) return;
+      if (!pkFollow() || !from || localStorage.getItem('herdr_relay_url') !== from) return;
       const raw = localStorage.getItem('herdr_beacon');
       const b = beaconHeld(from);
       if (!b || window.STORAGE_NS || typeof crypto === 'undefined' || !crypto.subtle || (!force && Date.now() < beaconNext)) return;
@@ -50589,10 +50601,12 @@ function pvMount(root, io = PV_HTTP) {
           <span class="passkey-meta">· added ${esc(new Date(d.added * 1000).toLocaleDateString())}</span></span>
           <button type="button" class="notify-btn" data-id="${esc(d.id)}" onclick="passkeyBeaconRemove(this.dataset.id)"
             aria-label="Stop finding the relay for ${esc(d.name)}">Remove</button></li>`).join('');
-      return `<div class="hint">${bc.on ? 'Find this relay after a tunnel move: the new address is sealed for each device below in a secret gist, readable by that device alone.'
+      const follow = bc.on ? `<label class="hint"><input type="checkbox" id="beaconFollow" ${pkFollow() ? 'checked' : ''}
+          onchange="beaconFollowSet(this.checked)"> Follow tunnel moves: this browser finds the relay again after the tunnel moves while it is away</label>` : '';
+      return `${follow}<div class="hint">${bc.on ? 'Find this relay after a tunnel move: the new address is sealed for each device below in a secret gist, readable by that device alone.'
           : 'Finding this relay after a tunnel move is off: set HERDR_BEACON_GIST and HERDR_BEACON_TOKEN on the machine.'}</div>
         ${rows ? `<ul class="passkey-list" aria-label="Devices that find this relay">${rows}</ul>` : ''}
-        ${bc.on ? `<div class="notify-actions"><button type="button" class="notify-btn" onclick="passkeyBeaconAdd()">${mine && (bc.devices || []).some(d => d.id === mine.id) ? 'Renew this device' : 'Find it from this device'}</button></div>` : ''}`;
+        ${bc.on && pkFollow() ? `<div class="notify-actions"><button type="button" class="notify-btn" onclick="passkeyBeaconAdd()">${mine && (bc.devices || []).some(d => d.id === mine.id) ? 'Renew this device' : 'Find it from this device'}</button></div>` : ''}`;
     }
 
     // A passkey session for the stored address that has run out, with no shared token to fall back
@@ -50631,52 +50645,43 @@ function pvMount(root, io = PV_HTTP) {
       document.body.appendChild(bar);
     }
 
-    // Connected through a tunnel to a relay whose beacon is on, with no beacon key here: after a move
-    // this page misses, nothing could tell it the new address. One tap adds it, a session's tap
-    // being its Face ID; Not now is kept, and Settings ▸ Passkeys still offers it.
-    function pkBeaconOffer() {
+    // Follow tunnel moves (Settings ▸ Passkeys, on unless turned off): this browser holds a beacon key
+    // for the relay it is on, so a move it misses can be looked up. A passkey sign-in takes the key
+    // in the same Face ID (pkAssert); a socket that shows the token takes one here, unasked. A
+    // session socket would need Face ID again, which only a tap can ask for, so it waits for the
+    // checkbox or the next sign-in.
+    let beaconAutoSocket = null;
+    function pkBeaconAuto() {
       const info = typeof tunnelInfo !== 'undefined' ? tunnelInfo : null;
-      const on = passkeySupported() && typeof ws !== 'undefined' && ws?.readyState === 1
-        && PASSKEY.beacon?.on && info && tunnelOn(info.providers, info.tunnels);
-      const b = on && beaconOwn();
+      if (!pkFollow() || !passkeySupported() || typeof ws === 'undefined' || ws?.readyState !== 1
+          || !PASSKEY.beacon?.on || !info || !tunnelOn(info.providers, info.tunnels)) return;
+      const b = beaconOwn();
+      // A pre-upgrade key has no address. Reuse it only once this relay lists its device.
+      if (b && !b.url) localStorage.setItem('herdr_beacon', JSON.stringify({...b, url: wsBase}));
+      if ((b && (!b.url || b.url === wsBase)) || PASSKEY.confirm || beaconAutoSocket === ws) return;
+      beaconAutoSocket = ws;
+      passkeyBeaconAdd();
+    }
+
+    function beaconFollowSet(on) {
       if (on) {
-        // A pre-upgrade key has no address. Reuse it only once this relay lists its device.
-        if (b && !b.url) localStorage.setItem('herdr_beacon', JSON.stringify({...b, url: wsBase}));
+        localStorage.removeItem('herdr_beacon_follow');
+        const b = beaconOwn();
+        if (!b || (b.url && b.url !== wsBase)) passkeyBeaconAdd();
+        else passkeyRender();
+        return;
       }
-      const want = on && !(b && (!b.url || b.url === wsBase)) && localStorage.getItem('herdr_beacon_skip') !== wsBase;
-      let bar = document.getElementById('beaconBar');
-      if (!want) { if (bar) bar.remove(); return; }
-      if (bar) return;
-      bar = document.createElement('div');
-      bar.id = 'beaconBar';
-      bar.setAttribute('role', 'status');
-      bar.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:9998;display:flex;flex-wrap:wrap;gap:8px 12px;'
-        + 'align-items:center;justify-content:center;padding:8px 16px;font:14px/1.3 system-ui,sans-serif;'
-        + 'background:var(--accent,#2f6fb5);color:#fff';
-      const text = document.createElement('span');
-      text.textContent = 'This browser cannot find the relay if the tunnel moves while it is away.';
-      text.setAttribute('aria-live', 'polite');
-      const button = (label, onclick) => {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.textContent = label;
-        b.style.cssText = 'font:inherit;padding:4px 12px;border-radius:6px;border:1px solid #fff;'
-          + 'background:transparent;color:#fff;cursor:pointer';
-        b.onclick = onclick;
-        return b;
-      };
-      bar.append(text, button('Follow tunnel moves', () => passkeyBeaconAdd(message => {
-        text.textContent = message;
-      })), button('Not now', () => {
-        localStorage.setItem('herdr_beacon_skip', wsBase);
-        pkBeaconOffer();
-      }));
-      document.body.appendChild(bar);
+      localStorage.setItem('herdr_beacon_follow', '0');
+      const b = beaconHeld();
+      localStorage.removeItem('herdr_beacon');
+      // The relay stops sealing for it too; a session confirms that with Face ID first.
+      if (b && (PASSKEY.beacon?.devices || []).some(d => d.id === b.id)) passkeyBeaconRemove(b.id);
+      else passkeyRender();
     }
 
     function pkRenderSignIn() {
       pkSessionBar();
-      pkBeaconOffer();
+      pkBeaconAuto();
       const btn = document.getElementById('passkeySignIn');
       if (!btn) return;
       btn.hidden = !passkeySupported();
@@ -50692,7 +50697,7 @@ function pvMount(root, io = PV_HTTP) {
     }
 
     function passkeyRender() {
-      pkBeaconOffer();
+      pkBeaconAuto();
       const esc = escapeHtml;
       const body = document.getElementById('passkeyBody');
       if (!body) return;
