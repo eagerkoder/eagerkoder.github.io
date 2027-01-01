@@ -37,7 +37,7 @@
   <meta name="theme-color" content="#1a1d22">
   <!-- Stamped by scripts/build.py, exactly as index.html's are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-30 17:37 0483f908">
+  <meta name="app-built" content="2026-12-31 22:32 e8d5b87f">
   <script>
     // A storage namespace for this page, from `?ns=<name>`: another machine's room opened here
     // through this relay (`remote_rooms.js`) is this same app at this same origin, talking to that
@@ -25920,6 +25920,27 @@ convApplyTint();
       }
     }
 
+    // The ghost's markup for a field with its caret at `at`: the text, with the character at the
+    // caret inside the block. Never a newline in the block: a newline inside an inline-block ends
+    // no line, so every line under the caret rose by one, the ghost came up short of the field,
+    // and a field scrolled down drew the block a line above where the caret was. Likewise a
+    // trailing newline is a line the textarea draws and a div does not; a space holds it open.
+    function ghostMarkup(value, at) {
+      const ch = value.charAt(at);
+      const inBlock = ch && ch !== '\n' ? ch : ' ';
+      const rest = value.slice(at + (inBlock === ch ? 1 : 0));
+      return escapeHtml(value.slice(0, at)) + `<span class="cur">${escapeHtml(inBlock)}</span>` +
+        escapeHtml(rest) + (rest.endsWith('\n') ? ' ' : '');
+    }
+
+    // The ghost's width, the field's text width. A field that scrolls with a scrollbar that takes
+    // room (a Mac with a mouse, Windows, Linux) wraps its text narrower than the ghost behind it,
+    // and from the first line that wraps differently the block sits on the wrong character.
+    function ghostWidth(input, ghost) {
+      const w = input.offsetWidth > input.clientWidth ? input.clientWidth + 'px' : '';
+      if (ghost.style.width !== w) ghost.style.width = w;
+    }
+
     function setComposerFit(on) {
       try { localStorage.setItem(COMPOSER_FIT_KEY, on ? 'on' : 'off'); }
       catch (e) { /* private mode: session-only */ }
@@ -44506,10 +44527,8 @@ convApplyTint();
       const input = deskRole(root, 'input'), ghost = deskRole(root, 'ghost');
       if (!input || !ghost) return;
       const at = input.selectionStart == null ? input.value.length : input.selectionStart;
-      const head = input.value.slice(0, at), tail = input.value.slice(at);
-      ghost.innerHTML = escapeHtml(head) +
-        `<span class="cur">${escapeHtml(tail.slice(0, 1) || ' ')}</span>` +
-        escapeHtml(tail.slice(1));
+      ghost.innerHTML = ghostMarkup(input.value, at);
+      ghostWidth(input, ghost);
       ghost.scrollTop = input.scrollTop;
       input.parentElement.classList.toggle('on', document.activeElement === input);
     }
