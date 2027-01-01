@@ -11,7 +11,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-31 22:43 d9f354b7">
+  <meta name="app-built" content="2027-01-01 12:59 c3cdb090">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -15463,6 +15463,14 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
           stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="11" cy="11" r="6.5" /><path d="M20.5 20.5l-4.9-4.9" />
         </svg></button>
+      <!-- The Shelf (shelf.js): starred and kept messages, rooms and documents, to refer back to.
+           The icon is a bookmark. -->
+      <button class="hang-btn hang-search" id="convShelfBtn" onclick="shelfOpen()"
+        aria-label="Shelf: starred and kept items (Alt+J)" title="Shelf: starred and kept items (Alt+J)">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor"
+          stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M6 3.5h12v17l-6-4-6 4z" />
+        </svg></button>
       <!-- The usage planner in a dialog (usage_dialog.js), over the room rather than instead of it.
            The icon is a gauge. -->
       <button class="hang-btn hang-usage" id="convUsage" onclick="usageOpen()"
@@ -17940,6 +17948,10 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       // The bubbles starred in each room (conv_search.js). A reference somebody kept, so the phone
       // and the desktop have to show the same ones.
       conv_stars: { key: 'herdr_conv_stars' },
+      // The Shelf (shelf.js): rooms, documents and messages kept on purpose. Received only — the
+      // relay applies each change itself (`shelf_edit`), so this browser never sends the body,
+      // never seeds an empty relay with it, and never marks it dirty.
+      shelf: { key: 'herdr_shelf', relayOwned: true },
     };
 
     // One message per document per burst. Renaming a pair is one edit to the user and several
@@ -18221,6 +18233,7 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
 
     function stateSyncOpen(socket = ws) {
       stateBindUnload();
+      stateStarsSettled(false);
       // Anything the previous socket accepted but never acknowledged, retried here — the one place
       // that runs for every way a socket can be replaced. A socket that closed came through
       // stateSyncClose; a socket replaced while still open (a manual reconnect) produces a close
@@ -18258,6 +18271,7 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       // events are asynchronous, and `connect()` replaces the global before A's close arrives.
       if (socket && socket !== stateSocket) return;
       stateMode = 'idle';
+      stateStarsSettled(false);
       for (const name in stateTimers) { clearTimeout(stateTimers[name]); delete stateTimers[name]; }
       // `send()` accepting a frame is not an ack: the socket may close after the browser handed it
       // off but before the relay replied. Those documents stay in flight — deliberately not
@@ -18268,7 +18282,7 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
 
     // Called by the four save paths. Records the intent; the send happens after the burst.
     function stateSyncMark(name) {
-      if (!STATE_DOCS[name]) return;
+      if (!STATE_DOCS[name] || STATE_DOCS[name].relayOwned) return;
       stateDirty.add(name);
       clearTimeout(stateTimers[name]);
       stateTimers[name] = setTimeout(() => { delete stateTimers[name]; stateSyncFlush(name); },
@@ -18353,7 +18367,7 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
         // it without a copy is not part of the deal — one slot, last overwrite only, written here
         // and never read back by this app, so a first connect that discards a browser's pairs is
         // recoverable by hand.
-        if (had && had !== stateRelayHad[name]) localStorage.setItem(key + '_local', had);
+        if (had && had !== stateRelayHad[name] && !STATE_DOCS[name].relayOwned) localStorage.setItem(key + '_local', had);
         if (body === null) localStorage.removeItem(key); else localStorage.setItem(key, body);
       } catch (e) { return false; }
       stateRelayHad[name] = body;
@@ -18373,7 +18387,8 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       conversations: ['renderConversations', 'renderConvBar', 'renderConvView'],
       conv_view:     ['renderConvBar', 'renderConvView'],
       conv_hidden:   ['renderConvManage', 'renderConvView'],
-      conv_stars:    ['renderConvView', 'convSearchRefresh'],
+      conv_stars:    ['renderConvView', 'convSearchRefresh', 'shelfRefresh'],
+      shelf:         ['shelfRefresh'],
       launcher:      ['renderLauncher'],
       // render: a stock harness's colour is on every badge of that harness, not only the launcher's.
       agent_configs: ['renderAgentConfigs', 'render'],
@@ -18426,6 +18441,15 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
         if (rev > 0 && body != null && body === stateRead(name)) {
           stateRelayHad[name] = body;
           stateRelayHadRev[name] = rev;
+        }
+        if (STATE_DOCS[name].relayOwned) {
+          // Whatever the relay holds, always; nothing of this browser's is ever offered back.
+          const unchanged = stateRead(name) === body;
+          stateAdopt(name, body);
+          // A sibling tab can already have written the same bytes into shared storage.
+          if (unchanged || stateUnwritable.has(name)) stateSyncRerender(name);
+          stateDirty.delete(name);
+          continue;
         }
         if (first) {
           const local = stateRead(name);
@@ -18507,6 +18531,27 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       }
     }
 
+    // A Shelf removal spans two documents. A queued local write isn't permission to erase
+    // the kept row. Wait through an earlier star write as well, or fail closed on conflict.
+    const stateStarWaits = new Set();
+    function stateStarsSettled(ok) {
+      for (const finish of stateStarWaits) finish(ok);
+    }
+
+    function stateSyncStars(timeout) {
+      stateSyncFlush('conv_stars');
+      if (!stateInFlight.has('conv_stars')) return Promise.resolve(false);
+      return new Promise(resolve => {
+        const finish = ok => {
+          clearTimeout(timer);
+          stateStarWaits.delete(finish);
+          resolve(ok);
+        };
+        const timer = setTimeout(() => finish(false), timeout);
+        stateStarWaits.add(finish);
+      });
+    }
+
     function stateSyncAck(msg) {
       const name = msg && msg.name;
       if (!STATE_DOCS[name]) return;
@@ -18520,12 +18565,14 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       }
       delete stateSent[name];
       if (stateDirty.has(name)) stateSyncFlush(name);
+      if (name === 'conv_stars' && !stateInFlight.has(name)) stateStarsSettled(!stateDirty.has(name));
     }
 
     // Someone else wrote first. Existing backend rows win; only locally-created, unacknowledged
     // conversations are rebased onto the returned document.
     function stateSyncConflict(msg) {
       const name = msg && msg.name;
+      if (name === 'conv_stars') stateStarsSettled(false);
       if (!STATE_DOCS[name]) return;
       const remote = msg.body == null ? null : msg.body;
       // Only a document with an outbox has anything to carry across. For the others this is the
@@ -18609,7 +18656,12 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       return false;
     }
 
+    // Whether the relay on this socket keeps `name` at all: an older relay leaves a document it has
+    // never heard of out of its answer (the Shelf's feature test).
+    function stateSyncKnows(name) { return stateMode === 'live' && name in stateRev; }
+
     window.stateSyncOpen = stateSyncOpen;
+    window.stateSyncKnows = stateSyncKnows;
     window.stateSyncClose = stateSyncClose;
     window.stateSyncMark = stateSyncMark;
     window.stateSyncReceive = stateSyncReceive;
@@ -21845,6 +21897,8 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       else if (msg.type === 'activity') { if (typeof convActivityReceive === 'function') convActivityReceive(msg); }
       else if (msg.type === 'state') { stateSyncReceive(msg); }
       else if (msg.type === 'state_ack') { stateSyncAck(msg); }
+      else if (msg.type === 'shelf_ack') { if (typeof shelfAck === 'function') shelfAck(msg); }
+      else if (msg.type === 'shelf_refs') { if (typeof shelfRefsArrived === 'function') shelfRefsArrived(msg); }
       else if (msg.type === 'state_conflict') { stateSyncConflict(msg); }
       else if (msg.type === 'conv_log') {
         // A room search's answer is a filtered window, and conv_live would read it as rows the
@@ -43472,6 +43526,9 @@ function nlmSourceDelete(source) {
       const seq = Number(btn && btn.dataset ? btn.dataset.seq : 0);
       if (!room || !seq) return;
       const on = !convStarsOf(room)[seq];
+      if (!on && typeof shelfLive === 'function' && shelfLive()) {
+        return shelfToggleStar(shelfKeyStr(['msg', room, seq]));
+      }
       let entry = null;
       if (on) {
         const key = btn.dataset.aid;
@@ -44208,12 +44265,18 @@ function nlmSourceDelete(source) {
     }
 
     // The result in its thread: drawn there if the thread holds it, then centred and flashed.
-    async function convSearchJump(seq, key) {
-      const dlg = document.getElementById('convSearchDlg');
-      const room = convSearch.room;
+    // The same walk from outside this dialog: the Shelf (shelf.js) opens a room, then lands on one
+    // of its messages. `column` is the desktop column the room opened in, null on the phone.
+    function convSearchJumpTo(room, seq, key, column) {
+      return convSearchJump(seq, key, {room, column});
+    }
+
+    async function convSearchJump(seq, key, away) {
+      const dlg = away ? null : document.getElementById('convSearchDlg');
+      const {room, column} = away || convSearch;
       const jump = convSearch.jump = {};
-      const current = () => dlg?.open && convSearch.jump === jump;
-      const column = convSearch.column;
+      const current = () => convSearch.jump === jump && (away
+        ? convSearchCurrentRoom() === room && (column == null || deskFocus === column) : dlg?.open);
       const thread = column == null ? document.getElementById('convWrap')
         : document.querySelector(`#deskCols [data-col="${column}"] .desk-pane-body`);
       const find = () => Array.from(thread?.querySelectorAll(`.conv-msg[data-seq="${seq}"]`) || [])
@@ -44296,6 +44359,7 @@ function nlmSourceDelete(source) {
     if (typeof document !== 'undefined' && document.addEventListener && window.self === window.top) {
       document.addEventListener('keydown', e => {
         if (e.code !== 'KeyF' || !e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+        if (document.getElementById('shelfDlg')?.open) return;
         e.preventDefault();   // a Mac's Alt+F is ƒ, and it must not land in the composer
         const dlg = document.getElementById('convSearchDlg');
         if (dlg && dlg.open) dlg.close(); else convSearchOpen();
@@ -49428,6 +49492,7 @@ function nlmSourceDelete(source) {
     // A `/` typed into an empty box is the addressed member's commands, as it is in a pane's
     // composer on the desktop page — the same sheet the `/` button opens.
     function convSlashKey(e) {
+      if (typeof shelfAtKey === 'function' && convViewId && shelfAtKey(e, convViewId, convViewId)) return;
       if (e.data !== '/' || e.target.value !== '') return;
       const to = paneOf(dockAddressed());
       if (!to || !to.agent || typeof openPalette !== 'function') return;
@@ -49452,10 +49517,20 @@ function nlmSourceDelete(source) {
         `onclick="toggleDockChip(${i})">` +
         `<span class="tick">${!fill && dockPicks.includes(i) ? '✓' : ''}</span>` +
         `@${escapeHtml(s.at)} — ${escapeHtml(s.label)}</button>`).join('') +
+        (typeof shelfPick === 'function'
+          ? `<button class="menu-item" role="menuitem" onclick="convShelfRefer()">` +
+            `<span class="tick"></span>Shelf… — refer to a kept item</button>` : '') +
         `<button class="menu-item" role="menuitem" onclick="closeDockMenu()">Done</button>`;
       closeDockMenu('optMenu');
       box.hidden = false;
       syncDockHeight();
+    }
+
+    // A Shelf item into the box at the caret, as a reference the relay resolves at send.
+    function convShelfRefer() {
+      closeDockMenu();
+      const input = document.getElementById('convInput');
+      if (input && convViewId) shelfPick(input, convViewId, undefined, convViewId);
     }
 
     // The same members as a list, for a row that has scrolled past the edge of a phone and for
@@ -49616,6 +49691,11 @@ function nlmSourceDelete(source) {
       // makes is to providers -- and an agent room lands here only once the reader has lit one,
       // which is how "ask this one yourself" is said without leaving the room.
       const aim = typeof convWebAimed === 'function' ? convWebAimed(convViewId) : null;
+      if (aim && typeof shelfRefsIn === 'function'
+          && shelfRefsIn(convViewId, document.getElementById('convInput').value).length) {
+        showToast('A Shelf reference is a pointer an agent reads on this machine; a web provider cannot follow it.');
+        return;
+      }
       if (aim) return convPanelSend(aim);
       // With bubbles picked there is one message being written, and the row's Send is a labelled
       // second view of this button rather than a different one. Sending only the typed half here
@@ -49625,13 +49705,17 @@ function nlmSourceDelete(source) {
       const body = input.value.trim();
       if (!body) return;
       const target = dockAddressed();
-      const live = agents.find(a => a.pane_id === target);
+      const live = dockMembers().find(a => a.pane_id === target);
       if (!live) { showToast('That agent is no longer running.'); return; }
-      if (sendGuardHolds(live, convSend)) return;
+      if (sendGuardHolds(live, convSend, input, convViewId)) return;
+      const refs = typeof shelfRefsHolds === 'function';
+      if (refs && shelfRefsHolds(convViewId, live, convSend, input)) return;
       const lead = dockInstruction(target);
-      if (!sendTextTo(target, lead ? lead + '\n\n' + body : body)) return;
+      const text = refs ? shelfRefsApply(convViewId, body) : body;
+      if (!sendTextTo(live, lead ? lead + '\n\n' + text : text)) { pendingTransfer = null; return; }
       noteDockUse('who', convMemberKey(live));
       input.value = ''; autoGrow(input); syncConvCursor(); stashConvDraft();
+      if (refs) shelfRefsDone(convViewId);
       // The instruction was attached to this message, so it goes with it. Who you are talking to
       // stays — that is the point of having chosen them.
       dockPicks = [];
@@ -49650,14 +49734,13 @@ function nlmSourceDelete(source) {
       // closing bracket takes the whole token rather than shortening the quote to `[#1 the other…`
       // — text that still reads like a pick and no longer is one.
       const at = e.target.selectionStart;
-      const eats = bare && /\[#\d+[^\]\n]*\]$/.exec(e.target.value.slice(0, at));
-      if (eats) {
+      const eats = bare && /\[[#@]\d+[^\]\n]*\]$/.exec(e.target.value.slice(0, at));
+      if (eats && (eats[0][1] === '#' || (typeof shelfRefsIn === 'function' &&
+          shelfRefsIn(convViewId, e.target.value).some(r => r.start === eats.index && r.token === eats[0])))) {
         e.preventDefault();
-        e.target.value = e.target.value.slice(0, at - eats[0].length) + e.target.value.slice(at);
-        e.target.selectionStart = e.target.selectionEnd = at - eats[0].length;
-        autoGrow(e.target);
-        syncConvCursor();
-        syncDockTokens();
+        e.target.shelfEdit = {key: convViewId, value: e.target.value, start: eats.index, end: at};
+        e.target.setRangeText('', eats.index, at, 'end');
+        e.target.dispatchEvent(new Event('input', {bubbles: true}));
         return;
       }
       // Held down, a backspace that ran off the end of the text would eat the whole load in a
@@ -49691,9 +49774,12 @@ function nlmSourceDelete(source) {
       const targets = dockMembers();
       if (!targets.length) { showToast('Nobody in this conversation to send it to.'); return; }
       const target = dockTargetOf(targets, source);
-      const live = agents.find(a => a.pane_id === target);
+      const live = targets.find(a => a.pane_id === target);
       if (!live) { showToast('That agent is no longer running.'); return; }
-      if (sendGuardHolds(live, convDockSend)) return;
+      const input = document.getElementById('convInput');
+      if (sendGuardHolds(live, convDockSend, input, convViewId)) return;
+      const refs = typeof shelfRefsHolds === 'function';
+      if (refs && shelfRefsHolds(convViewId, live, convDockSend, input)) return;
       const quoted = picked.join('\n\n');
       // The box is sent as written, with each token standing up into the message it names. So a
       // note typed after a token goes out after that message and a note before it goes out before
@@ -49702,7 +49788,6 @@ function nlmSourceDelete(source) {
       //
       // An @ prompt filled into the box is the exception, because it is an instruction rather than
       // a note: it is peeled off the front and joins the attached ones above the quote.
-      const input = document.getElementById('convInput');
       const from = paneLabel(source) || source.pane_id;
       const [filled, kept] = peelDockLead(input.value, agentOf(target));
       const lead = [dockInstruction(target), filled].filter(Boolean).join('\n');
@@ -49710,10 +49795,11 @@ function nlmSourceDelete(source) {
       // top of the message. The header is a label on a quote, and with the reader's own notes
       // between the quotes a single one at the top would be labelling their sentences too — and
       // would sit above the instruction that frames the whole send.
-      const body = kept.replace(DOCK_TOKEN, (m, seq) => {
+      const expand = part => part.replace(DOCK_TOKEN, (m, seq) => {
         const q = dockTokens.get(Number(seq));
         return q ? `feedback from ${from}:\n${q.text}` : m;
       });
+      const body = refs ? shelfRefsApply(convViewId, kept, expand) : expand(kept);
       const out = {text: (lead ? lead + '\n\n' : '') + body};
       // What the send is measured against, so the target's transcript records where the text came
       // from rather than claiming the reader typed another agent's words.
@@ -49730,9 +49816,10 @@ function nlmSourceDelete(source) {
         key: convMemberKey(source), label: from,
         body: picked[0], payload: bare ? out.text : quoted, hash: convHash(quoted), at: Date.now(),
       };
-      if (!sendTextTo(target, out.text)) return;
+      if (!sendTextTo(live, out.text)) { pendingTransfer = null; return; }
       noteDockUse('who', convMemberKey(live));
       input.value = ''; autoGrow(input); syncConvCursor(); stashConvDraft();
+      if (refs) shelfRefsDone(convViewId);
       dockPicks = [];
       dockPicked.clear();
       dockTokens.clear();
@@ -60564,6 +60651,7 @@ function studioCardHtml() {
         error: msg.error || '', recent: msg.recent && typeof msg.recent === 'object' ? msg.recent : {},
         at: Date.now()});
       cmdPfRepaint();
+      if (typeof shelfDocArrived === 'function') shelfDocArrived(key);
     }
 
     // The phone draws the Project file in a dialog (project_file_dialog.js) and not a column. The
@@ -60763,6 +60851,9 @@ function studioCardHtml() {
         {label: 'Open here', run: () => cmdOpenDoc(pid, path, false, chip)},
         {label: 'Open in a new tab', hint: 'on the strip, behind this one', run: () => cmdOpenDocTab(pid, path)},
         {label: 'Open in a column of its own', run: () => cmdOpenDoc(pid, path, true)},
+        ...(typeof shelfLive === 'function' && shelfLive()
+          ? [{label: shelfFind(shelfKeyStr(['doc', pid, path]))?.starred ? 'Unstar on the Shelf' : 'Star on the Shelf',
+              run: () => shelfStarTarget(['doc', pid, path])}] : []),
       ]);
       return true;
     }
@@ -61166,7 +61257,8 @@ function studioCardHtml() {
       const when = held && held.mtime && typeof fmtAgo === 'function'
         ? `<span class="cmd-pf-when">edited ${escapeHtml(fmtAgo(new Date(held.mtime)))}</span>` : '';
       const head = `<div class="cmd-pf-head"><code class="cmd-pf-path">${escapeHtml(doc.path)}</code>${when}`
-        + cmdPfFindHtml(key) + `<span class="cmd-pf-tools">${cmdPfHistory(key)}${cmdPfEnd(key)}</span></div>`;
+        + cmdPfFindHtml(key) + `<span class="cmd-pf-tools">${typeof shelfDocStarHtml === 'function'
+          ? shelfDocStarHtml(doc.pid, doc.path) : ''}${cmdPfHistory(key)}${cmdPfEnd(key)}</span></div>`;
       let body;
       if (!held) body = '<p class="desk-empty">Reading…</p>';
       else if (held.missing) body = '<p class="desk-empty">There is no such file in this Project.</p>';
@@ -61973,6 +62065,1075 @@ function studioCardHtml() {
     }
 
   </script>
+  <script>
+// --- The Shelf: anchors to prior chats, decisions and documents -------------------------------
+//
+// A running list of what was discussed, to refer back to as the work goes on: messages, rooms and
+// Project documents kept on purpose. Opened by the bookmark beside room search (the phone's
+// `#convShelfBtn`, a desktop column's `shelf` button) or Alt+J, both pages. The dialog is room
+// search's (conv_search.js) look — its field, chips, rows, highlights and star — with a list on the
+// left and the picked item on the right; below 720px one of the two at a time.
+//
+// Two documents, one list. A message's star is still `conv_stars`: it works offline, in every
+// thread, as it always did. Everything else is `shelf` (relay/shelf.py), which the relay alone
+// writes: this page sends `shelf_edit` with one change and adopts what comes back, so two pages
+// never overwrite each other's anchors. A message kept on the Shelf without a star — unstarred but
+// kept, or saved with a note — is a `shelf` row.
+//
+// Unstar clears the star and keeps the item. Remove takes it off the Shelf for everyone on this
+// relay, star included; the message, room or file itself is never touched.
+
+    const SHELF_KEY = 'herdr_shelf';
+    const SHELF_WAIT_MS = 6000;
+    const SHELF_EXCERPT_MAX = 600;
+    const SHELF_NOTE_MAX = 1000;
+
+    // Pure, for the slice. {key string: row} from the stored document.
+    function shelfRowsOf(body) {
+      try {
+        const d = JSON.parse(body || '');
+        const items = d && typeof d === 'object' ? d.items : null;
+        return items && typeof items === 'object' && !Array.isArray(items) ? items : {};
+      } catch (e) { return {}; }
+    }
+
+    function shelfKeyStr(t) { return JSON.stringify(t); }
+
+    function shelfKeyParse(k) {
+      try {
+        const t = JSON.parse(k);
+        if (!Array.isArray(t)) return null;
+        if (t[0] === 'msg' && t.length === 3 && typeof t[1] === 'string' && Number.isSafeInteger(t[2]) && t[2] > 0) return t;
+        if (t[0] === 'room' && t.length === 2 && typeof t[1] === 'string') return t;
+        if (t[0] === 'doc' && t.length === 3 && typeof t[1] === 'string' && typeof t[2] === 'string') return t;
+      } catch (e) { /* not a key */ }
+      return null;
+    }
+
+    // Pure, for the slice. Every anchor: each `shelf` row, and each message star whether or not it
+    // has a row. Newest first, the key breaking a tie.
+    function shelfItemsOf(rows, stars) {
+      const out = new Map();
+      for (const [k, row] of Object.entries(rows || {})) {
+        const t = shelfKeyParse(k);
+        if (!t || !row || typeof row !== 'object') continue;
+        out.set(k, {k, t, kind: t[0], row, star: null,
+          starred: t[0] === 'msg' ? false : !!row.starred, added: Number(row.added) || 0});
+      }
+      for (const [room, byseq] of Object.entries(stars || {})) {
+        if (!byseq || typeof byseq !== 'object') continue;
+        for (const s of Object.values(byseq)) {
+          if (!s || !Number.isSafeInteger(s.seq) || s.seq <= 0) continue;
+          const t = ['msg', room, s.seq], k = shelfKeyStr(t);
+          const had = out.get(k);
+          out.set(k, {k, t, kind: 'msg', row: had ? had.row : null, star: s, starred: true,
+            added: had && had.added ? had.added : Number(s.starred) || 0});
+        }
+      }
+      return Array.from(out.values()).sort((a, b) => b.added - a.added || (a.k < b.k ? -1 : a.k > b.k ? 1 : 0));
+    }
+
+    // Pure. One line of Markdown as the words a reader sees: no emphasis marks, code ticks or
+    // heading hashes, a link as its text.
+    function shelfPlain(line) {
+      return String(line).replace(/^\s*(#{1,6}|[-*+]|\d+[.)])\s+/, '')
+        .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/(\*\*|__|`)/g, '').replace(/\s+/g, ' ').trim();
+    }
+
+    // Pure. What a row is called, and the words it is found by.
+    function shelfText(item, roomName) {
+      const row = item.row || {}, star = item.star || {};
+      const said = String(star.text || row.excerpt || '');
+      const first = shelfPlain(said.split('\n').map(l => l.trim()).find(Boolean) || '');
+      let title = row.title || '';
+      if (!title) {
+        if (item.kind === 'msg') title = (first.length > 140 ? first.slice(0, 139) + '…' : first) || 'A message';
+        else if (item.kind === 'room') title = roomName || 'A room';
+        else title = String(item.t[2]).split('/').pop();
+      }
+      const who = item.kind === 'msg' ? (row.who || (star.who === 'user' ? 'You' : star.label || '')) : '';
+      return {title, who, excerpt: item.kind === 'msg' ? said : '', note: row.note || '',
+        path: item.kind === 'doc' ? item.t[2] : '', room: item.kind === 'doc' ? '' : roomName || ''};
+    }
+
+    // Pure. Every word somewhere in what the row shows, in any order — room search's rule.
+    function shelfMatches(text, terms) {
+      if (!terms.length) return true;
+      const hay = [text.title, text.who, text.excerpt, text.note, text.path, text.room].join('\n').toLowerCase();
+      return terms.every(w => hay.includes(w));
+    }
+
+    // --- state ---
+
+    const shelf = {open: false, q: '', starOnly: false, scope: 'project', pid: '', room: '',
+                   column: null, sel: '', detail: false, confirm: '', ref: 0, waits: new Map(),
+                   opener: null, scroll: 0, pick: null};
+
+    function shelfRows() {
+      // The relay copy still works when the browser cannot cache it (quota or private mode).
+      if (shelfLive()) return shelfRowsOf(stateSyncHeld('shelf'));
+      if (typeof stateSyncSettled === 'function' && stateSyncSettled() && ws?.readyState === 1) return {};
+      try { return shelfRowsOf(localStorage.getItem(SHELF_KEY)); } catch (e) { return {}; }
+    }
+
+    function shelfItems() {
+      return shelfItemsOf(shelfRows(), typeof convStarsAll === 'function' ? convStarsAll() : {});
+    }
+
+    // Whether this relay keeps a Shelf: without one, message stars still work and nothing else does.
+    function shelfLive() {
+      return typeof stateSyncKnows === 'function' && stateSyncKnows('shelf')
+        && typeof ws !== 'undefined' && ws && ws.readyState === 1;
+    }
+
+    function shelfRoomName(id) {
+      const conv = id && typeof readConvIndex === 'function' ? readConvIndex().find(c => c.id === id) : null;
+      return conv ? conv.name || conv.id : '';
+    }
+
+    function shelfProjectName(pid) {
+      const p = typeof projects !== 'undefined' && Array.isArray(projects) ? projects.find(x => x.id === pid) : null;
+      return p ? p.label || p.name || p.id : pid;
+    }
+
+    // A room's Project as room search and PROJECT.md read it (cmdRoomProjects): a display hint,
+    // never what lets an agent read an item.
+    function shelfRoomProject(id) {
+      const conv = id && typeof readConvIndex === 'function' ? readConvIndex().find(c => c.id === id) : null;
+      if (!conv || typeof cmdRoomProjects !== 'function') return '';
+      const pids = cmdRoomProjects(conv, typeof agents !== 'undefined' ? agents : [],
+        typeof projects !== 'undefined' ? projects : [], typeof cmdSessions !== 'undefined' ? cmdSessions : []);
+      return pids.values().next().value || '';
+    }
+
+    function shelfItemProject(item) {
+      const scope = item.row ? item.row.scope || '' : '';
+      if (scope) return scope;
+      if (item.kind === 'doc') return item.t[1];
+      return shelfRoomProject(item.t[1]);
+    }
+
+    function shelfVisible() {
+      const terms = typeof convSearchTerms === 'function' ? convSearchTerms(shelf.q) : [];
+      return shelfItems().filter(item => {
+        if (shelf.starOnly && !item.starred) return false;
+        if (shelf.scope === 'project' && shelf.pid) {
+          const p = shelfItemProject(item);
+          if (p !== shelf.pid && p !== '*') return false;
+        }
+        return shelfMatches(shelfText(item, shelfRoomName(item.kind === 'doc' ? '' : item.t[1])), terms);
+      });
+    }
+
+    // --- talking to the relay ---
+
+    // One change, answered by `shelf_ack`. Resolves {ok, error}; never rejects.
+    function shelfSend(op, t, fields) {
+      if (!shelfLive()) {
+        return Promise.resolve({ok: false, error: typeof ws !== 'undefined' && ws && ws.readyState === 1
+          ? 'this relay has no Shelf yet — update it' : 'not connected to the relay'});
+      }
+      const ref = `shelf:${++shelf.ref}`;
+      return new Promise(done => {
+        const timer = setTimeout(() => {
+          shelf.waits.delete(ref);
+          done({ok: false, error: 'the relay did not answer'});
+        }, SHELF_WAIT_MS);
+        shelf.waits.set(ref, msg => { clearTimeout(timer); done(msg); });
+        try { ws.send(JSON.stringify({type: 'shelf_edit', op, key: t, fields: fields || {}, ref})); }
+        catch (e) {
+          clearTimeout(timer);
+          shelf.waits.delete(ref);
+          done({ok: false, error: 'not connected to the relay'});
+        }
+      });
+    }
+
+    function shelfAck(msg) {
+      const wait = msg && shelf.waits.get(msg.ref);
+      if (!wait) return;
+      shelf.waits.delete(msg.ref);
+      wait({ok: !!msg.ok, error: msg.error || ''});
+    }
+
+    // What just happened, held over the count for a few seconds so a redraw does not take it away.
+    let shelfSayTimer = 0;
+    function shelfSay(text) {
+      const note = document.querySelector('#shelfDlg[open] .csr-note');
+      if (!note) { if (typeof showToast === 'function') showToast(text); return; }
+      note.textContent = text;
+      note.dataset.hold = '1';
+      clearTimeout(shelfSayTimer);
+      shelfSayTimer = setTimeout(() => { delete note.dataset.hold; shelfRender(); }, 4000);
+    }
+
+    // The fields a kept message carries, so it reads the same once its star is gone.
+    function shelfMsgFields(item) {
+      const star = item.star || {}, row = item.row || {};
+      const text = shelfText(item, '');
+      return {added: item.added, excerpt: Array.from(star.text || row.excerpt || '').slice(0, SHELF_EXCERPT_MAX).join(''),
+        user: star.who === 'user', at: star.at, who: text.who, aid: star.key || row.aid || ''};
+    }
+
+    function shelfFind(k) { return shelfItems().find(i => i.k === k) || null; }
+
+    async function shelfClearStar(room, seq) {
+      if (!convStarSet(room, seq, null)) {
+        shelfSay('Could not clear the star: storage is full.');
+        return false;
+      }
+      shelfPaintStars(room, seq, false);
+      const ok = await stateSyncStars(SHELF_WAIT_MS);
+      if (!ok || convStarsOf(room)[seq]) {
+        shelfSay('Star change not confirmed. Check the Shelf and try again.');
+        shelfRefresh();
+        return false;
+      }
+      return true;
+    }
+
+    // Star, or Unstar and keep. A message's star is its room's; the rest are the Shelf's.
+    async function shelfToggleStar(k) {
+      const item = shelfFind(k);
+      if (!item) return;
+      if (item.kind !== 'msg') {
+        const got = await shelfSend(item.starred ? 'unstar' : 'star', item.t);
+        if (!got.ok) shelfSay(`Could not ${item.starred ? 'unstar' : 'star'} it: ${got.error}.`);
+        else if (item.starred) shelfSay('Unstarred · still on the Shelf');
+        shelfRefresh();
+        return;
+      }
+      const [, room, seq] = item.t;
+      if (item.starred) {
+        // Kept first, then unstarred: a failure between the two leaves it starred, never lost.
+        const got = await shelfSend('save', item.t, shelfMsgFields(item));
+        if (!got.ok) { shelfSay(`Could not unstar it: ${got.error}.`); return; }
+        if (!await shelfClearStar(room, seq)) return;
+        shelfSay('Unstarred · still on the Shelf');
+      } else {
+        const row = item.row || {};
+        const held = typeof convLiveCache !== 'undefined' && row.aid
+          ? convLiveCache.get(row.aid)?.turns.find(x => x.seq === seq) : null;
+        const entry = held ? convLiveEntry(held, row.aid, 0)
+          : {key: row.aid || '', who: row.user ? 'user' : 'agent', at: row.at, text: row.excerpt || '', label: row.who || ''};
+        if (!entry.text || typeof convStarSet !== 'function' || !convStarSet(room, seq, entry)) {
+          shelfSay('Could not star it.');
+          return;
+        }
+      }
+      if (!item.starred) shelfPaintStars(room, seq, true);
+      if (typeof convSearchRefresh === 'function') convSearchRefresh();
+      shelfRefresh();
+    }
+
+    // Every bubble drawn for that message, in every thread and in room search, follows.
+    function shelfPaintStars(room, seq, on) {
+      if (typeof convStarPaint !== 'function') return;
+      document.querySelectorAll(`.conv-star[data-seq="${seq}"]`).forEach(b => {
+        if (b.dataset.room === room) convStarPaint(b, on);
+      });
+    }
+
+    // Remove from the Shelf: the star goes first, then the row, so what is left is never a star
+    // without a row the reader cannot see.
+    async function shelfRemove(k) {
+      const item = shelfFind(k);
+      shelf.confirm = '';
+      if (!item) { shelfRender(); return; }
+      if (!shelfLive()) { shelfSay('Connect to a relay with Shelf support first.'); return; }
+      const list = shelfVisible();
+      const at = list.findIndex(i => i.k === k);
+      if (item.kind === 'msg' && item.starred) {
+        if (!await shelfClearStar(item.t[1], item.t[2])) return;
+      }
+      if (item.row || shelfRows()[k]) {
+        const got = await shelfSend('remove', item.t);
+        if (!got.ok) { shelfSay(`Could not remove it: ${got.error}. It is still on the Shelf.`); shelfRender(); return; }
+      }
+      // The next row takes the focus the removed one had.
+      if (shelf.sel === k) { shelf.sel = ''; shelf.detail = false; }
+      shelfSay('Removed from the Shelf');
+      shelfRender();
+      const next = list[at + 1] || list[at - 1];
+      const btn = next && shelfRowEl(next.k)?.querySelector('.shelf-open');
+      (btn || document.querySelector('#shelfDlg .csr-input'))?.focus();
+    }
+
+    async function shelfSave(t, fields) {
+      const got = await shelfSend('save', t, fields);
+      if (!got.ok) shelfSay(`Could not save it: ${got.error}.`);
+      return got.ok;
+    }
+
+    // A star on a room or document that is not kept yet keeps it, in one press.
+    async function shelfStarTarget(t) {
+      const k = shelfKeyStr(t);
+      const item = shelfFind(k);
+      const got = await shelfSend(item && item.starred ? 'unstar' : 'star', t);
+      if (!got.ok) { if (typeof showToast === 'function') showToast(`Could not star it: ${got.error}.`); return; }
+      if (typeof showToast === 'function') showToast(item && item.starred ? 'Unstarred · still on the Shelf' : 'Starred on the Shelf');
+      shelfRefresh();
+    }
+
+    // --- the star on a document's head (command_shell.js) ---
+
+    function shelfDocStarHtml(pid, path) {
+      if (!shelfLive()) return '';
+      const item = shelfFind(shelfKeyStr(['doc', pid, path]));
+      const on = !!(item && item.starred);
+      const say = on ? 'Unstar — it stays on the Shelf' : 'Star on the Shelf, to find it again';
+      return `<button type="button" class="cmd-pf-btn shelf-doc-star${on ? ' on' : ''}" aria-pressed="${on}"`
+        + ` title="${say}" aria-label="${say}" data-pid="${escapeHtml(pid)}" data-path="${escapeHtml(path)}"`
+        + ` onclick="shelfStarTarget(['doc', this.dataset.pid, this.dataset.path])">${on ? '★' : '☆'}</button>`;
+    }
+
+    // --- the dialog ---
+
+    const SHELF_CSS = `
+      dialog#shelfDlg { width: min(1080px, calc(100vw - 32px)); height: calc(100vh - 64px);
+        max-width: none; max-height: none; padding: 0; border: 1px solid var(--border);
+        border-radius: 12px; background: var(--bg); color: var(--text); overflow: hidden;
+        box-shadow: 0 8px 30px rgba(0,0,0,.45);
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; }
+      @media (max-width: 600px) {
+        dialog#shelfDlg { width: 100vw; height: 100dvh; border: 0; border-radius: 0; }
+      }
+      dialog#shelfDlg[open] { display: flex; flex-direction: column; }
+      dialog#shelfDlg::backdrop { background: rgb(0 0 0 / 0.45); }
+      .shelf-doc-star.on { color: var(--orange); }
+      .shelf-split { flex: 1; min-height: 0; display: flex; }
+      .shelf-list { flex: 0 0 min(380px, 40%); min-width: 0; border-right: 1px solid var(--border);
+        overflow: auto; padding: 6px 0 16px; display: flex; flex-direction: column; }
+      .shelf-detail { flex: 1; min-width: 0; overflow: auto; padding: 14px 18px 24px; }
+      .shelf-row { display: flex; align-items: flex-start; gap: 2px; padding: 2px 6px 2px 4px;
+        border-left: 3px solid transparent; }
+      .shelf-row[aria-current="true"] { border-left-color: var(--blue);
+        background: color-mix(in srgb, var(--blue) 10%, transparent); }
+      .shelf-open { flex: 1; min-width: 0; display: flex; gap: 8px; text-align: left; font: inherit;
+        color: inherit; background: none; border: 0; padding: 7px 6px; cursor: pointer; border-radius: 6px; }
+      .shelf-open:hover { background: color-mix(in srgb, var(--text) 6%, transparent); }
+      .shelf-open:focus-visible, .shelf-act:focus-visible, .shelf-row .conv-star:focus-visible {
+        outline: 2px solid var(--blue); outline-offset: -2px; }
+      .shelf-kind { flex: none; width: 18px; padding-top: 2px; color: var(--muted); }
+      .shelf-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+      .shelf-title { font-size: 0.9rem; font-weight: 600; overflow-wrap: anywhere; display: -webkit-box;
+        -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+      .shelf-sub { font-size: 0.74rem; color: var(--muted); overflow-wrap: anywhere; }
+      .shelf-ex { font-size: 0.8rem; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+      .shelf-row .conv-star { min-width: 36px; min-height: 36px; margin: 0; opacity: 0.75; }
+      .shelf-row .conv-star.on { opacity: 1; }
+      .shelf-act { flex: none; display: inline-flex; align-items: center; justify-content: center; font: inherit; font-size: 0.76rem; color: var(--muted); background: none;
+        border: 1px solid var(--border); border-radius: 6px; min-height: 30px; padding: 0 8px; margin-top: 4px;
+        cursor: pointer; }
+      .shelf-act:hover { color: var(--text); }
+      .shelf-act.danger { color: var(--red); border-color: color-mix(in srgb, var(--red) 55%, var(--border)); }
+      .shelf-act.primary { color: var(--text); border-color: var(--blue); }
+      .shelf-act:disabled { opacity: 0.5; cursor: default; }
+      .shelf-act.shelf-at { min-width: 30px; font-weight: 600; color: var(--blue); border-color: color-mix(in srgb, var(--blue) 45%, var(--border)); }
+      @media (pointer: coarse) { .shelf-act { min-height: 40px; } }
+      .shelf-confirm { flex: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+        padding: 8px 6px; font-size: 0.8rem; }
+      .shelf-confirm span { flex: 1 1 100%; overflow-wrap: anywhere; }
+      .shelf-empty { padding: 16px; font-size: 0.85rem; color: var(--muted); }
+      .shelf-d-head { display: flex; align-items: center; gap: 8px; }
+      .shelf-d-head .shelf-back { margin: 0; }
+      .shelf-turn { margin: 0 0 12px; }
+      .shelf-turn .shelf-sub { display: block; margin-bottom: 2px; }
+      .shelf-turn div { font-size: 0.88rem; white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 6;
+        -webkit-box-orient: vertical; overflow: hidden; }
+      .shelf-d-title { flex: 1; min-width: 0; margin: 0; font-size: 1.05rem; overflow-wrap: anywhere; }
+      .shelf-d-src { margin: 4px 0 10px; font-size: 0.78rem; color: var(--muted); overflow-wrap: anywhere; }
+      .shelf-d-src code { font-size: 0.78rem; }
+      .shelf-d-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+      .shelf-d-actions .shelf-act { margin: 0; min-height: 34px; font-size: 0.82rem; }
+      .shelf-d-actions .conv-star { font-size: 1rem; border: 1px solid var(--border); border-radius: 6px;
+        min-height: 34px; padding: 0 10px; opacity: 1; }
+      .shelf-fields { display: grid; gap: 8px; margin-bottom: 14px; font-size: 0.8rem; color: var(--muted); }
+      .shelf-fields label, .shelf-fields select, .shelf-fields textarea { min-width: 0; max-width: 100%; }
+      .shelf-fields label { display: grid; gap: 4px; }
+      .shelf-fields textarea, .shelf-fields select { font: inherit; font-size: 0.85rem; color: var(--text);
+        background: var(--surface, transparent); border: 1px solid var(--border); border-radius: 6px;
+        padding: 6px 8px; }
+      .shelf-fields textarea { min-height: 3.2em; resize: vertical; }
+      .shelf-body { border-top: 1px solid var(--border); padding-top: 12px; font-size: 0.9rem;
+        overflow-wrap: anywhere; }
+      .shelf-back { display: none; }
+      @media (max-width: 720px) {
+        .shelf-fields textarea, .shelf-fields select { font-size: 16px; }
+        .shelf-list { flex: 1; border-right: 0; }
+        .shelf-detail { display: none; }
+        dialog#shelfDlg.detail .shelf-list { display: none; }
+        dialog#shelfDlg.detail .shelf-detail { display: block; }
+        .shelf-back { display: inline-flex; }
+      }
+    `;
+
+    const SHELF_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"'
+      + ' stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+      + '<path d="M6 3.5h12v17l-6-4-6 4z"/></svg>';
+    const SHELF_KIND_ICON = {
+      msg: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"'
+        + ' stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>',
+      room: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"'
+        + ' stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h12v8H7l-4 3z"/>'
+        + '<path d="M18 9h3v10l-3-2.5h-7v-2.5"/></svg>',
+      doc: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"'
+        + ' stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2'
+        + ' 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><polyline points="14 3 14 8 19 8"/></svg>',
+    };
+    const SHELF_KIND_NAME = {msg: 'Message', room: 'Room', doc: 'Document'};
+
+    if (typeof document !== 'undefined' && document.head) {
+      const style = document.createElement('style');
+      style.textContent = SHELF_CSS;
+      document.head.appendChild(style);
+    }
+
+    function shelfDialog() {
+      let dlg = document.getElementById('shelfDlg');
+      if (dlg) return dlg;
+      dlg = document.createElement('dialog');
+      dlg.id = 'shelfDlg';
+      dlg.setAttribute('aria-label', 'Shelf');
+      dlg.innerHTML = '<div class="csr-head">' + SHELF_ICON
+        + '<input type="search" class="csr-input" placeholder="Search the Shelf" aria-label="Search the Shelf"'
+        + ' autocomplete="off" spellcheck="false" enterkeyhint="search">'
+        + '<button type="button" class="csr-star" aria-pressed="false"'
+        + ' title="Only starred items" aria-label="Only starred items">☆</button>'
+        + '<button type="button" class="csr-close" title="Close (Esc)" aria-label="Close the Shelf">×</button></div>'
+        + '<div class="csr-who shelf-scope" role="group" aria-label="Which items"></div>'
+        + '<div class="csr-note" role="status" aria-live="polite"></div>'
+        + '<div class="shelf-split"><div class="shelf-list" role="list" aria-label="Shelf items"></div>'
+        + '<div class="shelf-detail"></div></div>';
+      const input = dlg.querySelector('.csr-input');
+      input.addEventListener('input', () => {
+        shelf.q = input.value.trim();
+        delete dlg.querySelector('.csr-note').dataset.hold;
+        shelfRender();
+      });
+      dlg.querySelector('.csr-star').addEventListener('click', () => {
+        shelf.starOnly = !shelf.starOnly;
+        shelfRender();
+      });
+      dlg.querySelector('.csr-close').addEventListener('click', () => dlg.close());
+      dlg.querySelector('.shelf-scope').addEventListener('click', e => {
+        const chip = e.target.closest('[data-scope]');
+        if (chip) { shelf.scope = chip.dataset.scope; shelfRender(); return; }
+        if (e.target.closest('.shelf-save-room')) shelfSaveRoom();
+      });
+      dlg.querySelector('.shelf-list').addEventListener('click', e => {
+        const row = e.target.closest('.shelf-row');
+        if (!row) return;
+        const k = row.dataset.k;
+        const act = e.target.closest('[data-act]');
+        if (!act) return;
+        const what = act.dataset.act;
+        if (what === 'open') shelfSelect(k);
+        else if (what === 'star') shelfToggleStar(k);
+        else if (what === 'remove') { shelf.confirm = k; shelfRender(); shelfRowEl(k)?.querySelector('[data-act="yes"]')?.focus(); }
+        else if (what === 'yes') shelfRemove(k);
+        else if (what === 'no') { shelf.confirm = ''; shelfRender(); shelfRowEl(k)?.querySelector('[data-act="remove"]')?.focus(); }
+        else if (what === 'refer') shelfRefer(k);
+      });
+      dlg.querySelector('.shelf-detail').addEventListener('click', e => {
+        const act = e.target.closest('[data-act]');
+        if (!act) return;
+        const k = shelf.sel;
+        const what = act.dataset.act;
+        if (what === 'back') shelfBack();
+        else if (what === 'star') shelfToggleStar(k);
+        else if (what === 'remove') { shelf.confirm = 'detail'; shelfRenderDetail(); dlg.querySelector('.shelf-detail [data-act="yes"]')?.focus(); }
+        else if (what === 'yes') shelfRemove(k);
+        else if (what === 'no') {
+          shelf.confirm = '';
+          shelfRenderDetail();
+          dlg.querySelector('.shelf-detail [data-act="remove"]')?.focus();
+        }
+        else if (what === 'open') shelfOpenItem(k);
+        else if (what === 'refer') shelfRefer(k);
+      });
+      dlg.querySelector('.shelf-detail').addEventListener('change', e => {
+        const item = shelfFind(e.currentTarget.dataset.key);
+        if (!item) return;
+        if (e.target.matches('textarea[name="note"]')) {
+          const fields = {note: e.target.value.slice(0, SHELF_NOTE_MAX)};
+          if (item.kind === 'msg' && !item.row) Object.assign(fields, shelfMsgFields(item));
+          shelfSave(item.t, fields).then(ok => { if (ok) shelfSay('Note saved'); });
+        } else if (e.target.matches('select[name="scope"]')) {
+          const fields = {scope: e.target.value};
+          if (item.kind === 'msg' && !item.row) Object.assign(fields, shelfMsgFields(item));
+          shelfSave(item.t, fields).then(ok => { if (ok) shelfSay('Saved'); else shelfRenderDetail(); });
+        }
+      });
+      dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
+      // Esc backs out of a phone's detail first, then closes.
+      // Both, since a browser may close a modal on Esc through `cancel` whatever the key did.
+      const backOut = e => {
+        if (!shelf.confirm && !(shelf.detail && shelfNarrow())) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (!shelf.confirm) { shelfBack(); return; }
+        const area = shelf.confirm === 'detail' ? dlg.querySelector('.shelf-detail') : null;
+        const key = shelf.confirm;
+        shelf.confirm = '';
+        shelfRender();
+        (area || shelfRowEl(key))?.querySelector('[data-act="remove"]')?.focus();
+      };
+      dlg.addEventListener('keydown', e => { if (e.key === 'Escape') backOut(e); });
+      dlg.addEventListener('cancel', backOut);
+      dlg.addEventListener('close', () => {
+        shelf.open = false;
+        shelf.pick = null;
+        shelf.confirm = '';
+        const back = shelf.opener;
+        shelf.opener = null;
+        if (back && back.isConnected) back.focus({preventScroll: true});
+      });
+      document.body.appendChild(dlg);
+      return dlg;
+    }
+
+    function shelfNarrow() { return window.matchMedia && window.matchMedia('(max-width: 720px)').matches; }
+
+    function shelfRowEl(k) {
+      return Array.from(document.querySelectorAll('#shelfDlg .shelf-row')).find(r => r.dataset.k === k) || null;
+    }
+
+    // The room in front of the reader, and its Project: the starting scope.
+    function shelfOpen(room, column) {
+      if (room === undefined) room = typeof convSearchCurrentRoom === 'function' ? convSearchCurrentRoom() : '';
+      const dlg = shelfDialog();
+      shelf.room = room;
+      shelf.detail = false;
+      clearTimeout(shelfSayTimer);
+      delete dlg.querySelector('.csr-note').dataset.hold;
+      shelf.column = column ?? (typeof deskFocus !== 'undefined' ? deskFocus : null);
+      shelf.pid = room ? shelfRoomProject(room) : (typeof pfdPanePid === 'function' ? pfdPanePid() : '');
+      shelf.scope = shelf.pid ? 'project' : 'all';
+      shelf.confirm = '';
+      shelf.opener = document.activeElement;
+      shelf.pick = null;
+      if (!dlg.open) dlg.showModal();
+      shelf.open = true;
+      dlg.classList.toggle('detail', shelf.detail && shelfNarrow());
+      shelfRender();
+      const input = dlg.querySelector('.csr-input');
+      input.value = shelf.q;
+      input.focus();
+      input.select();
+    }
+
+    function shelfSelect(k) {
+      shelf.sel = k;
+      shelf.detail = true;
+      shelf.confirm = '';
+      const box = document.querySelector('#shelfDlg .shelf-list');
+      if (box) shelf.scroll = box.scrollTop;
+      shelfRender();
+      if (shelfNarrow()) document.querySelector('#shelfDlg .shelf-detail [data-act]')?.focus();
+    }
+
+    function shelfBack() {
+      shelf.detail = false;
+      shelf.confirm = '';
+      shelfRender();
+      const box = document.querySelector('#shelfDlg .shelf-list');
+      if (box) box.scrollTop = shelf.scroll;
+      shelfRowEl(shelf.sel)?.querySelector('.shelf-open')?.focus();
+    }
+
+    async function shelfSaveRoom() {
+      if (!shelf.room) return;
+      const room = shelf.room;
+      if (await shelfSave(['room', room], {title: shelfRoomName(room)}) && shelf.room === room) {
+        shelf.sel = shelfKeyStr(['room', room]);
+        shelfSay('Room saved on the Shelf');
+        shelfRender();
+      }
+    }
+
+    // Called by state_sync when either document moves, and after every change made here.
+    function shelfRefresh() {
+      if (shelf.open) shelfRender();
+      if (typeof cmdPfRepaint === 'function' && document.querySelector('.cmd-pf[data-view="doc"]')) cmdPfRepaint();
+    }
+
+    function shelfRender() {
+      const dlg = document.getElementById('shelfDlg');
+      if (!dlg || !dlg.open) return;
+      const focused = document.activeElement;
+      const focusKey = focused?.closest('.shelf-row')?.dataset.k;
+      const focusAct = focused?.dataset.act;
+      const focusDetail = focused?.closest('.shelf-detail');
+      const star = dlg.querySelector('.csr-star');
+      star.setAttribute('aria-pressed', String(shelf.starOnly));
+      star.textContent = shelf.starOnly ? '★' : '☆';
+      const scope = dlg.querySelector('.shelf-scope');
+      const saved = shelf.room && shelfRows()[shelfKeyStr(['room', shelf.room])];
+      const chip = (id, label) => `<button type="button" class="csr-chip" data-scope="${id}"`
+        + ` aria-pressed="${shelf.scope === id}" style="--who-accent:var(--blue)">${escapeHtml(label)}</button>`;
+      const scopeHtml = (shelf.pid ? chip('project', `${shelfProjectName(shelf.pid)} + Global`) : '')
+        + chip('all', 'Everything')
+        + (shelf.room && !saved && shelfLive()
+          ? '<button type="button" class="csr-agents shelf-save-room" title="Keep this room on the Shelf">+ Save this room</button>' : '');
+      if (scope.innerHTML !== scopeHtml) scope.innerHTML = scopeHtml;
+      const list = shelfVisible();
+      const box = dlg.querySelector('.shelf-list');
+      const terms = typeof convSearchTerms === 'function' ? convSearchTerms(shelf.q) : [];
+      box.innerHTML = list.length ? list.map(shelfRowHtml).join('')
+        : `<p class="shelf-empty">${shelfEmptyText()}</p>`;
+      if (terms.length && typeof convSearchMark === 'function') convSearchMark(box, terms);
+      const note = dlg.querySelector('.csr-note');
+      if (!note.dataset.hold) {
+        note.textContent = (shelf.pick ? 'Pick one to refer to: the agent gets a pointer, not a copy. ' : '')
+          + (list.length ? `${list.length} item${list.length === 1 ? '' : 's'}`
+          + (shelf.q ? ` matching “${shelf.q}”` : '') : '');
+      }
+      const lost = shelf.sel && !list.some(i => i.k === shelf.sel);
+      if (lost) {
+        shelf.sel = '';
+        shelf.detail = false;
+        shelf.confirm = '';
+      }
+      dlg.classList.toggle('detail', shelf.detail);
+      if (!shelf.sel && list.length && !shelfNarrow()) shelf.sel = list[0].k;
+      shelfRenderDetail();
+      if (focused && !focused.isConnected) {
+        const area = focusKey ? shelfRowEl(focusKey) : focusDetail && !lost ? dlg.querySelector('.shelf-detail') : null;
+        const target = focusAct && area?.querySelector(`[data-act="${focusAct}"]`);
+        (target || dlg.querySelector('.csr-input')).focus({preventScroll: true});
+      }
+    }
+
+    function shelfEmptyText() {
+      if (shelf.q) return 'Nothing on the Shelf matches those words.';
+      if (shelf.starOnly) return 'Nothing starred here yet. ☆ a message, room or document to star it.';
+      return 'Nothing kept yet. Star a message with its ☆, star a document from its header, or'
+        + ' save this room — they all land here.';
+    }
+
+    function shelfSource(item, text) {
+      const when = item.added && typeof fmtAgo === 'function' ? fmtAgo(new Date(item.added)) : '';
+      const by = item.row && item.row.by && item.row.by !== 'person' ? `added by ${item.row.by}` : '';
+      const where = item.kind === 'doc' ? `${text.path} · ${shelfProjectName(item.t[1])}`
+        : item.kind === 'msg' ? [text.who, text.room].filter(Boolean).join(' in ') : SHELF_KIND_NAME.room;
+      return [where, by, when].filter(Boolean).join(' · ');
+    }
+
+    function shelfStarHtml(item) {
+      const on = item.starred;
+      if (!shelfLive()) return on ? '<span aria-label="Starred">★</span>' : '';
+      const say = on ? 'Unstar — it stays on the Shelf' : 'Star it';
+      return `<button type="button" class="conv-star${on ? ' on' : ''}" data-act="star" aria-pressed="${on}"`
+        + ` title="${say}" aria-label="${say}">${on ? '★' : '☆'}</button>`;
+    }
+
+    function shelfRowHtml(item) {
+      const text = shelfText(item, shelfRoomName(item.kind === 'doc' ? '' : item.t[1]));
+      const k = escapeHtml(item.k);
+      if (shelf.confirm === item.k) {
+        return `<div class="shelf-row" role="listitem" data-k="${k}"><div class="shelf-confirm">`
+          + `<span>Remove “${escapeHtml(text.title)}” from the Shelf?${item.starred ? ' Also clears its star.' : ''}`
+          + ' The original stays where it is.</span>'
+          + '<button type="button" class="shelf-act danger" data-act="yes">Remove</button>'
+          + '<button type="button" class="shelf-act" data-act="no">Cancel</button></div></div>';
+      }
+      const cur = shelf.sel === item.k;
+      return `<div class="shelf-row" role="listitem" data-k="${k}"${cur ? ' aria-current="true"' : ''}>`
+        + `<button type="button" class="shelf-open" data-act="open" aria-label="${escapeHtml(SHELF_KIND_NAME[item.kind])}: ${escapeHtml(text.title)}">`
+        + `<span class="shelf-kind">${SHELF_KIND_ICON[item.kind]}</span><span class="shelf-main">`
+        + `<span class="shelf-title conv-body">${escapeHtml(text.title)}</span>`
+        + `<span class="shelf-sub">${escapeHtml(shelfSource(item, text))}</span>`
+        + (text.note ? `<span class="shelf-ex conv-body">${escapeHtml(text.note)}</span>` : '')
+        + '</span></button>'
+        + shelfStarHtml(item)
+        + (shelfCanRefer() ? `<button type="button" class="shelf-act shelf-at" data-act="refer" title="Refer to this in the composer"`
+          + ` aria-label="Refer to ${escapeHtml(text.title)} in the composer">@</button>` : '')
+        + (shelfLive() ? `<button type="button" class="shelf-act" data-act="remove" title="Remove from the Shelf"`
+          + ` aria-label="Remove ${escapeHtml(text.title)} from the Shelf">Remove</button>` : '') + '</div>';
+    }
+
+    function shelfScopeHtml(item) {
+      const cur = item.row ? item.row.scope || '' : '';
+      const ps = typeof projects !== 'undefined' && Array.isArray(projects) ? projects : [];
+      const opt = (v, label) => `<option value="${escapeHtml(v)}"${v === cur ? ' selected' : ''}>${escapeHtml(label)}</option>`;
+      return '<label>Agents who can see it<select name="scope"' + (shelfLive() ? '' : ' disabled') + '>'
+        + opt('', 'None — only you') + opt('*', 'Every Project (Global)')
+        + ps.filter(p => !p.host || p.host === 'local').map(p => opt(p.id, `Agents of ${p.label || p.name || p.id}`)).join('')
+        + '</select></label>';
+    }
+
+    function shelfRenderDetail() {
+      const box = document.querySelector('#shelfDlg .shelf-detail');
+      if (!box) return;
+      const item = shelf.sel ? shelfFind(shelf.sel) : null;
+      if (!item) {
+        box.innerHTML = '<p class="shelf-empty">Pick an item to see it here.</p>';
+        return;
+      }
+      const text = shelfText(item, shelfRoomName(item.kind === 'doc' ? '' : item.t[1]));
+      const live = shelfLive();
+      const acts = shelf.confirm === 'detail'
+        ? `<div class="shelf-confirm"><span>Remove “${escapeHtml(text.title)}” from the Shelf?`
+          + `${item.starred ? ' Also clears its star.' : ''} The original stays where it is.</span>`
+          + '<button type="button" class="shelf-act danger" data-act="yes">Remove from Shelf</button>'
+          + '<button type="button" class="shelf-act" data-act="no">Cancel</button></div>'
+        : '<div class="shelf-d-actions">'
+          + shelfStarHtml(item).replace('>☆<', '>☆ Star<').replace('>★<', '>★ Unstar<')
+          + (live ? '<button type="button" class="shelf-act" data-act="remove">Remove from Shelf</button>' : '')
+          + `<button type="button" class="shelf-act${shelfCanRefer() ? '' : ' primary'}" data-act="open">Open ${item.kind === 'doc' ? 'document' : item.kind === 'room' ? 'room' : 'in its room'}</button>`
+          + (shelfCanRefer() ? '<button type="button" class="shelf-act primary" data-act="refer"'
+            + ' title="Add a reference to the composer: the agent gets a pointer, not a copy">@ Refer to this</button>' : '')
+          + '</div>';
+      const fields = '<div class="shelf-fields"><label>Why it matters'
+        + `<textarea name="note" maxlength="${SHELF_NOTE_MAX}" placeholder="A short note — saved when you leave the box"`
+        + `${live ? '' : ' disabled'}>${escapeHtml(text.note)}</textarea></label>` + shelfScopeHtml(item) + '</div>';
+      const keepFocus = box.contains(document.activeElement) && document.activeElement.matches('textarea, select')
+        ? document.activeElement.name : '';
+      if (keepFocus && box.dataset.key === item.k) return;   // never redraw under a note being typed
+      if (box.dataset.key !== item.k) box.scrollTop = 0;
+      box.dataset.key = item.k;
+      box.innerHTML = '<div class="shelf-d-head"><button type="button" class="shelf-act shelf-back" data-act="back"'
+        + ' aria-label="Back to the list">‹ Back</button>'
+        + `<h2 class="shelf-d-title">${escapeHtml(text.title)}</h2></div>`
+        + `<p class="shelf-d-src">${escapeHtml(shelfSource(item, text))}</p>`
+        + acts + fields + `<div class="shelf-body">${shelfPreviewHtml(item, text)}</div>`;
+    }
+
+    function shelfPreviewHtml(item, text) {
+      const md = s => typeof markdownHtml === 'function' ? markdownHtml(s) : `<p>${escapeHtml(s)}</p>`;
+      if (item.kind === 'msg') {
+        const aid = item.star?.key || item.row?.aid;
+        const turn = aid && typeof convLiveCache !== 'undefined'
+          ? convLiveCache.get(aid)?.turns.find(t => t.seq === item.t[2]) : null;
+        const body = turn?.text || text.excerpt;
+        return body ? `<div class="cmd-pf-md">${md(body)}</div>`
+          : '<p class="shelf-empty">No copy of this message was kept. Open it in its room.</p>';
+      }
+      if (item.kind === 'doc') {
+        if (typeof cmdDocKey !== 'function' || typeof cmdFiles === 'undefined') return '';
+        const key = cmdDocKey(item.t[1], item.t[2]);
+        const held = cmdFiles.get(key);
+        if (!held || Date.now() - (held.at || 0) > 30000) cmdAskProjectFile(key, !held);
+        if (!held) return '<p class="shelf-empty">Reading…</p>';
+        if (held.missing) return '<p class="shelf-empty">Unavailable: there is no such file in this Project now.</p>';
+        if (held.error) return '<p class="shelf-empty">Unavailable: the relay could not read it.</p>';
+        return `<div class="cmd-pf-md">${md(held.text)}</div>`;
+      }
+      const conv = typeof readConvIndex === 'function' ? readConvIndex().find(c => c.id === item.t[1]) : null;
+      if (!conv) return '<p class="shelf-empty">Unavailable: this room is gone.</p>';
+      const aids = (conv.members || []).map(m => m.aid).filter(Boolean);
+      const entries = typeof convLiveEntries === 'function' ? convLiveEntries(aids).slice(-8) : [];
+      const name = key => {
+        const m = (conv.members || []).find(x => x.aid === key);
+        return typeof convMemberName === 'function' ? convMemberName(key, m && m.label) || key : key;
+      };
+      const names = (conv.members || []).map(m => name(m.aid)).join(', ');
+      return `<p class="shelf-d-src">${escapeHtml(names || 'No members')}</p>`
+        + (entries.length ? entries.map(e => '<div class="shelf-turn"><span class="shelf-sub">'
+            + escapeHtml(e.who === 'user' ? 'You' : name(e.key))
+            + (e.at && typeof fmtAgo === 'function' ? ' · ' + escapeHtml(fmtAgo(new Date(e.at))) : '')
+            + `</span><div class="conv-body">${escapeHtml(e.text || '')}</div></div>`).join('')
+          : '<p class="shelf-empty">Open the room to read it.</p>');
+    }
+
+    // A document landed (command_shell.js): the preview it was waiting for.
+    function shelfDocArrived(key) {
+      const item = shelf.open && shelf.sel ? shelfFind(shelf.sel) : null;
+      if (item && item.kind === 'doc' && cmdDocKey(item.t[1], item.t[2]) === key) shelfRender();
+    }
+
+    // Where the item lives: the room, the message in its room, or the document.
+    function shelfOpenItem(k) {
+      const item = shelfFind(k);
+      if (!item) return;
+      const dlg = document.getElementById('shelfDlg');
+      if (item.kind === 'doc') {
+        if (dlg) dlg.close();
+        if (typeof cmdOpenDoc !== 'function') return;
+        // The phone reads documents in the PROJECT.md dialog; the desktop in a column.
+        if (typeof deskOpen !== 'function' && typeof pfdOpen === 'function') pfdOpen(item.t[1]);
+        cmdOpenDoc(item.t[1], item.t[2], false);
+        return;
+      }
+      const room = item.t[1];
+      if (typeof PHONE_ROOM !== 'undefined' && PHONE_ROOM !== null && PHONE_ROOM !== room) {
+        shelfSay('Open the full app for that room.');
+        return;
+      }
+      if (typeof readConvIndex !== 'function' || !readConvIndex().some(c => c.id === room)) {
+        shelfSay('That room is gone. Remove the item, or keep it as a note.');
+        return;
+      }
+      if (dlg) dlg.close();
+      if (typeof openConversation === 'function') openConversation(room);
+      if (item.kind !== 'msg') return;
+      const aid = (item.star && item.star.key) || (item.row && item.row.aid) || '';
+      // The thread is drawn on the next frames; room search walks it back to the message.
+      const column = typeof deskFocus !== 'undefined' ? deskFocus : null;
+      setTimeout(() => {
+        if (convSearchCurrentRoom() !== room || (column != null && column !== deskFocus)) return;
+        if (typeof convSearchJumpTo === 'function') convSearchJumpTo(room, item.t[2], aid, column);
+      }, 60);
+    }
+
+    // --- @ references ---
+    //
+    // A composer holds `[@n Title]` where the person picked a Shelf item; what it names is kept
+    // beside the draft, by the draft's key, so a reload or a column move keeps it. Only a token
+    // this page inserted, character for character, is ever resolved: a lookalike pasted from
+    // elsewhere stays text. At send the relay turns each into a pointer for the target pane (a
+    // path, or the record read that fetches the message) — never the item's body.
+    const shelfRefDrafts = new KeptDrafts('herdr_shelf_refs:', true);
+    const SHELF_REF_WAIT_MS = 10000;
+    let shelfRefWait = null;
+    let shelfRefReady = null;
+
+    function shelfRelay() {
+      const url = new URL(wsBase);
+      return url.origin + url.pathname;
+    }
+
+    // The Shelf, opened to pick one item into `input` over `at` ({start, end}).
+    function shelfPick(input, draftKey, at, room, column) {
+      if (!input || !draftKey) return;
+      const pick = {...sendDraft(input, draftKey), at: at || {start: input.selectionStart, end: input.selectionEnd}};
+      shelfOpen(room, column);
+      shelf.pick = pick;
+      shelf.opener = input;
+      shelfRender();
+    }
+
+    function shelfRefTitle(item) {
+      const title = shelfText(item, shelfRoomName(item.kind === 'doc' ? '' : item.t[1])).title || SHELF_KIND_NAME[item.kind];
+      const one = title.replace(/[\[\]\n\r\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+      return one.length > 48 ? one.slice(0, 47) + '…' : one;
+    }
+
+    // The composer in front of the reader when the Shelf was opened without @: the open thread's
+    // on the phone, the column's on the desktop. A reference lands at its caret.
+    function shelfComposer() {
+      if (typeof deskComposerRoot === 'function') {
+        const root = shelf.column == null ? null : deskComposerRoot(shelf.column);
+        const input = root && root.querySelector('[data-role="input"]');
+        return input && root.dataset.key ? {input, draftKey: root.dataset.key} : null;
+      }
+      const input = document.getElementById('convInput');
+      const room = typeof convViewId !== 'undefined' ? convViewId : null;
+      return input && room && room === shelf.room && input.offsetParent !== null ? {input, draftKey: room} : null;
+    }
+
+    function shelfCanRefer() { return !!(shelf.pick || shelfComposer()); }
+
+    function shelfRefer(k) {
+      const item = shelfFind(k);
+      let pick = shelf.pick;
+      if (!pick) {
+        const c = shelfComposer();
+        if (c) pick = {...sendDraft(c.input, c.draftKey), at: {start: c.input.selectionStart, end: c.input.selectionEnd}};
+      }
+      if (!item || !pick) return;
+      const dlg = document.getElementById('shelfDlg');
+      shelf.pick = null;
+      shelf.opener = pick.input;   // closing hands focus back to the composer, not the Shelf button
+      if (dlg) dlg.close();
+      const {input, draftKey, at} = pick;
+      if (!sendSameDraft(pick)) { showToast('Draft changed. Pick the reference again.'); return; }
+      const map = shelfRefsKept(draftKey, input.value);
+      const n = Math.max(0, ...Object.keys(map).map(Number)) + 1;
+      const title = shelfRefTitle(item);
+      const token = `[@${n} ${title}]`;
+      const v = input.value;
+      const start = Math.min(at.start ?? v.length, v.length), end = Math.min(Math.max(at.end ?? start, start), v.length);
+      const gap = /\s/.test(v[end] || '') ? '' : ' ';
+      const lead = start && !/\s/.test(v[start - 1]) ? ' ' : '';
+      const added = lead + token + gap;
+      const next = v.slice(0, start) + added + v.slice(end);
+      if (input.maxLength > 0 && next.length > input.maxLength) { showToast('No room for the reference.'); return; }
+      shelfShiftRefs(map, start, end, next.length - v.length);
+      map[n] = {key: item.t, title, token, start: start + lead.length, relay: shelfRelay()};
+      input.value = next;
+      shelfRefDrafts.set(draftKey, map);
+      const caret = start + lead.length + token.length + gap.length;
+      input.focus();
+      input.setSelectionRange(caret, caret);
+      input.dispatchEvent(new Event('input', {bubbles: true}));
+    }
+
+    // Track the inserted occurrence. A copy pasted before or after it is ordinary text.
+    function shelfShiftRefs(map, start, end, delta) {
+      for (const [n, r] of Object.entries(map)) {
+        if (r.start >= end) r.start += delta;
+        else if (r.start + r.token.length > start) delete map[n];
+      }
+    }
+
+    function shelfRefsKept(draftKey, text) {
+      const map = shelfRefDrafts.get(draftKey) || {};
+      const kept = {};
+      for (const [n, r] of Object.entries(map)) {
+        if (!r?.token) continue;
+        // A quote button can move the token without a native input event.
+        const start = text.startsWith(r.token, r.start) ? r.start : text.indexOf(r.token);
+        if (start >= 0) kept[n] = {...r, start};
+      }
+      return kept;
+    }
+
+    function shelfRefsIn(draftKey, text) {
+      return draftKey ? Object.values(shelfRefsKept(draftKey, text || '')).sort((a, b) => a.start - b.start) : [];
+    }
+
+    // Keep the old selection for replacements, including pasting identical text over a token.
+    document.addEventListener('beforeinput', e => {
+      const input = e.target;
+      const key = input.id === 'convInput' ? convViewId
+        : input.matches?.('[data-role="input"]') && input.closest('.desk-composer')?.dataset.key;
+      if (!key || !shelfRefDrafts.get(key)) return;
+      input.shelfEdit = {key, value: input.value, start: input.selectionStart, end: input.selectionEnd};
+    }, true);
+    document.addEventListener('input', e => {
+      const input = e.target, edit = input.shelfEdit;
+      if (!edit) {
+        if (!input.value) {
+          const key = input.id === 'convInput' ? convViewId : input.closest?.('.desk-composer')?.dataset.key;
+          if (key && input.matches('#convInput, [data-role="input"]')) shelfRefsDone(key);
+        }
+        return;
+      }
+      delete input.shelfEdit;
+      const {key, value, start, end} = edit;
+      const map = shelfRefsKept(key, value);
+      const delta = input.value.length - value.length;
+      shelfShiftRefs(map, Math.min(start, input.selectionStart), Math.max(end, input.selectionStart - delta), delta);
+      for (const [n, r] of Object.entries(map)) if (!input.value.startsWith(r.token, r.start)) delete map[n];
+      if (Object.keys(map).length) shelfRefDrafts.set(key, map);
+      else shelfRefsDone(key);
+    }, true);
+
+    // Sent, or emptied: nothing to keep.
+    function shelfRefsDone(draftKey) { if (draftKey) shelfRefDrafts.delete(draftKey); }
+
+    // True while a send is held for its references to be resolved for `pane`. `retry` is the send,
+    // run again when they are — reading the composer, the agent and its guard afresh.
+    function shelfRefsHolds(draftKey, pane, retry, input) {
+      const refs = shelfRefsIn(draftKey, input.value);
+      if (!refs.length && !shelfRefReady) return false;
+      const sig = JSON.stringify([paneAddr(pane), pane.host, refs]);
+      if (shelfRefReady) {
+        if (shelfRefReady.input === input && shelfRefReady.draftKey === draftKey && shelfRefReady.sig === sig) return false;
+        showToast('Not sent: the recipient or references changed. Check the draft.');
+        return true;
+      }
+      if (!shelfLive() || refs.some(r => r.relay !== shelfRelay())) {
+        showToast('Not sent: reconnect to the original relay or pick the reference again.');
+        return true;
+      }
+      if (shelfRefWait) { showToast('Still resolving the Shelf references…', 'info'); return true; }
+      const ref = `refs:${++shelf.ref}`;
+      try {
+        ws.send(JSON.stringify({type: 'shelf_refs', ref, pane_id: pane.pane_id, aid: pane.aid || undefined,
+          refs: refs.map(r => ({key: r.key, title: r.title}))}));
+      } catch (e) {
+        showToast('Not connected to the relay.');
+        return true;
+      }
+      const timer = setTimeout(() => {
+        if (shelfRefWait?.ref !== ref) return;
+        shelfRefWait = null;
+        showToast('Not sent: the relay did not resolve the Shelf references. Update it, or try again.');
+      }, SHELF_REF_WAIT_MS);
+      shelfRefWait = {...sendDraft(input, draftKey), ref, sig, refs, retry, timer, guard: sendGuardPassed};
+      return true;
+    }
+
+    function shelfRefsArrived(msg) {
+      const w = shelfRefWait;
+      if (!w || !msg || msg.ref !== w.ref) return;
+      clearTimeout(w.timer);
+      shelfRefWait = null;
+      if (!sendSameDraft(w)) { showToast('Not sent: the draft changed. Check it and send again.'); return; }
+      const items = Array.isArray(msg.items) ? msg.items : [];
+      if (msg.error || items.length !== w.refs.length) { showToast(`Not sent: ${msg.error || 'the relay answered oddly'}.`); return; }
+      const bad = items.findIndex(it => !it || typeof it.text !== 'string');
+      if (bad >= 0) {
+        const r = w.refs[bad], it = items[bad] || {};
+        const why = `Not sent: “${r.title}” — ${it.error || 'unavailable'}.`;
+        if (r.key[0] === 'doc' && typeof it.paste === 'string' && w.input) {
+          showToast(why + ' Tap to paste its contents into the box instead.', null, () => shelfRefPaste(w, r, it.paste));
+        } else showToast(why);
+        return;
+      }
+      shelfRefReady = {...w, items};
+      // The retry checks the same pane, draft and references before it can send.
+      sendGuardPassed = w.guard;
+      try { w.retry(); } finally { shelfRefReady = null; sendGuardPassed = false; }
+    }
+
+    // Expand quotes only in the original gaps. Never interpret the contents of a quote or pointer.
+    function shelfRefsApply(draftKey, text, expand = s => s) {
+      const w = shelfRefReady;
+      if (!w || w.draftKey !== draftKey) return expand(text);
+      const offset = w.value.lastIndexOf(text);  // phone may have peeled off a leading instruction
+      let out = '', from = 0, plain = '';
+      w.refs.forEach((r, i) => {
+        const start = r.start - offset;
+        const gap = text.slice(from, start);
+        plain += gap;
+        out += expand(gap) + w.items[i].text;
+        from = start + r.token.length;
+      });
+      // Only a transfer already in the draft can claim this send. A title can match by chance.
+      plain += text.slice(from);
+      if (pendingTransfer && !plain.includes(pendingTransfer.body)) pendingTransfer = null;
+      return out + expand(text.slice(from));
+    }
+
+    // The explicit other way: the document's text, in the box, to read before sending.
+    function shelfRefPaste(w, r, text) {
+      const input = w.input;
+      if (!sendSameDraft(w)) { showToast('Draft changed. Pick the reference again.'); return; }
+      const end = r.start + r.token.length;
+      text = text.replace(/\r\n?/g, '\n');
+      const next = input.value.slice(0, r.start) + text + input.value.slice(end);
+      if (input.maxLength > 0 && next.length > input.maxLength) { showToast('Document too large for this draft.'); return; }
+      input.shelfEdit = {key: w.draftKey, value: input.value, start: r.start, end};
+      input.value = next;
+      input.setSelectionRange(r.start + text.length, r.start + text.length);
+      input.dispatchEvent(new Event('input', {bubbles: true}));
+      input.focus();
+      showToast('Pasted. Read it, then send.', 'info');
+    }
+
+    // A typed @ at the start of a word asks for the Shelf; dismissed, it stays an @.
+    function shelfAtKey(e, draftKey, room, column) {
+      const input = e.target;
+      if (e.data !== '@' || e.inputType !== 'insertText' || e.isComposing || !draftKey || !shelfLive()) return false;
+      const at = input.selectionStart;
+      if (at > 0 && !/\s/.test(input.value[at - 1])) return false;
+      const typed = sendDraft(input, draftKey);
+      typed.value = input.value.slice(0, at) + '@' + input.value.slice(input.selectionEnd);
+      setTimeout(() => {
+        if (!sendSameDraft(typed) || document.activeElement !== input) return;
+        shelfPick(input, draftKey, {start: at, end: at + 1}, room, column);
+      }, 0);
+      return true;
+    }
+
+    if (typeof document !== 'undefined' && document.addEventListener && window.self === window.top) {
+      document.addEventListener('keydown', e => {
+        if (e.code !== 'KeyJ' || !e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || e.isComposing) return;
+        if (e.target.closest?.('input, textarea, select, [contenteditable], .xterm') && !shelf.open) return;
+        const other = Array.from(document.querySelectorAll('dialog[open]')).some(d => d.id !== 'shelfDlg');
+        if (other) return;
+        e.preventDefault();
+        const dlg = document.getElementById('shelfDlg');
+        if (dlg && dlg.open) dlg.close(); else shelfOpen();
+      });
+    }
+
+  </script>
   <!-- After history.js and shortcuts.js: it wires its listeners at load and calls scrollPaneToBottom
        and renderConvStandalone, which those two own. -->
   <script>
@@ -62067,6 +63228,8 @@ function studioCardHtml() {
       document.getElementById('convUsage')?.classList.toggle('on', !!convViewId && typeof usageOpen === 'function');
       // The room's search (conv_search.js), over any room.
       document.getElementById('convSearchBtn')?.classList.toggle('on', !!convViewId && typeof convSearchOpen === 'function');
+      // The Shelf (shelf.js), over any room.
+      document.getElementById('convShelfBtn')?.classList.toggle('on', !!convViewId && typeof shelfOpen === 'function');
       // App preview, over any room, once the relay has said its preview gate is up.
       document.getElementById('convPreview')?.classList.toggle('on',
         !!convViewId && typeof previewOffered === 'function' && previewOffered());
@@ -62592,12 +63755,34 @@ function studioCardHtml() {
       showToast(on ? 'Send guard on: every send asks first' : 'Send guard off');
     }
 
+    // The phone reuses one field for every room, and a column reuses one for every tab.
+    function sendDraft(input, draftKey) {
+      return {input, draftKey, value: input.value, socket: ws,
+        column: input.id === 'convInput' ? null : Number(input.closest('[data-col]').dataset.col)};
+    }
+
+    function sendSameDraft(w) {
+      const input = w.input;
+      if (!input.isConnected || input.value !== w.value || w.socket !== ws) return false;
+      if (input.id === 'convInput') return convViewId === w.draftKey;
+      const root = input.closest('.desk-composer');
+      return root && !root.hidden && root.dataset.key === w.draftKey
+        && (w.column == null || deskComposerRoot(w.column) === root);
+    }
+
     // True when the send is held for the person to confirm. `retry` is the send to run again on
     // Confirm, which reads the composer afresh rather than a copy taken here.
-    function sendGuardHolds(pane, retry) {
-      if (sendGuardPassed || !sendGuardOn() || !pane) return false;
+    function sendGuardHolds(pane, retry, input, draftKey) {
+      if (!pane) return false;
+      const target = JSON.stringify([paneAddr(pane), pane.host]);
+      if (sendGuardPassed) {
+        if (sendGuardPassed === target) return false;
+        showToast('Not sent: the recipient changed. Check the draft.');
+        return true;
+      }
+      if (!sendGuardOn()) return false;
       const box = sendGuardBox();
-      sendGuardRetry = retry;
+      sendGuardRetry = {...sendDraft(input, draftKey), retry, target};
       sendGuardReturn = document.activeElement;
       box.querySelector('#sendGuardWho').innerHTML =
         `<strong>${escapeHtml(paneLabel(pane) || pane.pane_id)}</strong>${paneBadge(pane)}`;
@@ -62616,11 +63801,12 @@ function studioCardHtml() {
     }
 
     function sendGuardConfirm() {
-      const retry = sendGuardRetry;
+      const held = sendGuardRetry;
       sendGuardCancel();
-      if (!retry) return;
-      sendGuardPassed = true;
-      try { retry(); } finally { sendGuardPassed = false; }
+      if (!held) return;
+      if (!sendSameDraft(held)) { showToast('Not sent: the draft changed. Check it and send again.'); return; }
+      sendGuardPassed = held.target;
+      try { held.retry(); } finally { sendGuardPassed = false; }
     }
 
     function sendGuardBox() {
