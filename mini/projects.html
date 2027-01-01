@@ -268,7 +268,7 @@
   <meta name="theme-color" content="#1a1b26">
   <!-- Stamped by scripts/build.py, exactly as the other two pages' are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-30 17:38 0483f908">
+  <meta name="app-built" content="2026-12-31 22:43 d9f354b7">
   <!-- Settings' background tint, before first paint; src/app_tint.css draws it. -->
   <script>
     try {
@@ -13543,6 +13543,81 @@ function convWebModeOf(conv) {
         set(size + 'px');
       }
     }
+
+    // A character inside an inline-block can break a word in two. Keep it inline, and
+    // give an empty block at a newline or the end no advance of its own.
+    function ghostMarkup(value, at) {
+      const ch = at < value.length && value[at] !== '\n' ? String.fromCodePoint(value.codePointAt(at)) : '';
+      const rest = value.slice(at + ch.length);
+      return escapeHtml(value.slice(0, at)) + `<span class="cur">${escapeHtml(ch)}</span>` +
+        escapeHtml(rest) + (rest.endsWith('\n') ? ' ' : '');
+    }
+
+    // Only a scrollbar that takes space needs an explicit width. A resize can change
+    // the text width even when neither the value nor the selection has moved.
+    function ghostWidth(input, ghost) {
+      const w = input.offsetWidth > input.clientWidth ? input.clientWidth + 'px' : '';
+      if (ghost.style.width !== w) ghost.style.width = w;
+    }
+
+    // Several events describe the same keystroke. Rebuilding the whole paragraph on
+    // each one, or on every scroll, lays out the thread again.
+    const blockCursorDrawn = new WeakMap();
+
+    function syncBlockCursor(input) {
+      const ghost = input?.parentElement?.querySelector('.conv-ghost');
+      if (!ghost) return;
+      const drawn = blockCursorDrawn.get(ghost);
+      const {selectionStart: start, selectionEnd: end, selectionDirection: dir} = input;
+      // On macOS a drag can report 'none' in both directions. The stationary end
+      // is the anchor, including when the drag crosses it and changes direction.
+      const anchor = dir === 'none' && drawn?.anchor === end ? end : start;
+      const at = dir === 'backward' || anchor === end ? start : end;
+      if (!drawn || drawn.at !== at || drawn.value !== input.value || !ghost.firstElementChild) {
+        blockCursorDrawn.set(ghost, {at, anchor: at === start ? end : start, value: input.value});
+        ghost.innerHTML = ghostMarkup(input.value, at);
+      }
+      ghostWidth(input, ghost);
+      ghost.scrollTop = input.scrollTop;
+      ghost.scrollLeft = input.scrollLeft;
+      input.parentElement.classList.toggle('on', document.activeElement === input);
+      return ghost;
+    }
+
+    // Growing the textarea through height:auto can reset its scroll position. Bring the
+    // caret back into view after a key, never in response to scrolling the field itself.
+    function keepBlockCaret(input) {
+      const ghost = syncBlockCursor(input);
+      // During a drag the browser scrolls to the moving end of the selection.
+      if (!ghost || input.selectionStart !== input.selectionEnd) return;
+      const cur = ghost.querySelector('.cur');
+      const top = cur.offsetTop, bottom = top + cur.offsetHeight, view = input.clientHeight;
+      if (bottom > input.scrollTop + view) input.scrollTop = bottom - view;
+      else if (top < input.scrollTop) input.scrollTop = top;
+      ghost.scrollTop = input.scrollTop;
+    }
+
+    function watchBlockCursor(input) {
+      if (!input) return;
+      const sync = () => { if (document.activeElement === input) keepBlockCaret(input); };
+      input.addEventListener('selectionchange', sync);
+      input.addEventListener('scroll', () => {
+        const ghost = input.parentElement?.querySelector('.conv-ghost');
+        if (!ghost) return;
+        ghost.scrollTop = input.scrollTop;
+        ghost.scrollLeft = input.scrollLeft;
+      });
+      input.addEventListener('keydown', () => requestAnimationFrame(sync));
+      if (typeof ResizeObserver === 'function') {
+        new ResizeObserver(() => syncBlockCursor(input)).observe(input);
+      }
+    }
+
+    // Some browsers dispatch selection changes on the document instead of the field.
+    document.addEventListener('selectionchange', () => {
+      const input = document.activeElement;
+      if (input?.matches('.conv-field textarea, .qv-input')) keepBlockCaret(input);
+    });
 
     function setComposerFit(on) {
       try { localStorage.setItem(COMPOSER_FIT_KEY, on ? 'on' : 'off'); }
