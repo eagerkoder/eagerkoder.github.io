@@ -37,7 +37,7 @@
   <meta name="theme-color" content="#1a1d22">
   <!-- Stamped by scripts/build.py, exactly as index.html's are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-31 22:32 e8d5b87f">
+  <meta name="app-built" content="2026-12-31 22:42 d9f354b7">
   <script>
     // A storage namespace for this page, from `?ns=<name>`: another machine's room opened here
     // through this relay (`remote_rooms.js`) is this same app at this same origin, talking to that
@@ -3697,11 +3697,25 @@ option {
     /* The caret takes the addressed agent's colour too, so a column that is about to write into a
        claude does not draw its cursor in a codex's. */
     .conv-ghost .cur {
-      display: inline-block;
-      min-width: 0.6em;
       border-radius: 1px;
       background: var(--dock-cursor, var(--term-text));
       opacity: 0.35;
+    }
+
+    .conv-ghost .cur:empty {
+      display: inline-block;
+      width: 0;
+      height: 1.4em;
+      vertical-align: bottom;
+      position: relative;
+    }
+    .conv-ghost .cur:empty::after {
+      content: '';
+      position: absolute;
+      inset: 0 auto 0 0;
+      width: 0.6em;
+      background: inherit;
+      border-radius: inherit;
     }
 
     .conv-field.on .conv-ghost .cur { opacity: 0.85; }
@@ -25921,26 +25935,80 @@ convApplyTint();
       }
     }
 
-    // The ghost's markup for a field with its caret at `at`: the text, with the character at the
-    // caret inside the block. Never a newline in the block: a newline inside an inline-block ends
-    // no line, so every line under the caret rose by one, the ghost came up short of the field,
-    // and a field scrolled down drew the block a line above where the caret was. Likewise a
-    // trailing newline is a line the textarea draws and a div does not; a space holds it open.
+    // A character inside an inline-block can break a word in two. Keep it inline, and
+    // give an empty block at a newline or the end no advance of its own.
     function ghostMarkup(value, at) {
-      const ch = value.charAt(at);
-      const inBlock = ch && ch !== '\n' ? ch : ' ';
-      const rest = value.slice(at + (inBlock === ch ? 1 : 0));
-      return escapeHtml(value.slice(0, at)) + `<span class="cur">${escapeHtml(inBlock)}</span>` +
+      const ch = at < value.length && value[at] !== '\n' ? String.fromCodePoint(value.codePointAt(at)) : '';
+      const rest = value.slice(at + ch.length);
+      return escapeHtml(value.slice(0, at)) + `<span class="cur">${escapeHtml(ch)}</span>` +
         escapeHtml(rest) + (rest.endsWith('\n') ? ' ' : '');
     }
 
-    // The ghost's width, the field's text width. A field that scrolls with a scrollbar that takes
-    // room (a Mac with a mouse, Windows, Linux) wraps its text narrower than the ghost behind it,
-    // and from the first line that wraps differently the block sits on the wrong character.
+    // Only a scrollbar that takes space needs an explicit width. A resize can change
+    // the text width even when neither the value nor the selection has moved.
     function ghostWidth(input, ghost) {
       const w = input.offsetWidth > input.clientWidth ? input.clientWidth + 'px' : '';
       if (ghost.style.width !== w) ghost.style.width = w;
     }
+
+    // Several events describe the same keystroke. Rebuilding the whole paragraph on
+    // each one, or on every scroll, lays out the thread again.
+    const blockCursorDrawn = new WeakMap();
+
+    function syncBlockCursor(input) {
+      const ghost = input?.parentElement?.querySelector('.conv-ghost');
+      if (!ghost) return;
+      const drawn = blockCursorDrawn.get(ghost);
+      const {selectionStart: start, selectionEnd: end, selectionDirection: dir} = input;
+      // On macOS a drag can report 'none' in both directions. The stationary end
+      // is the anchor, including when the drag crosses it and changes direction.
+      const anchor = dir === 'none' && drawn?.anchor === end ? end : start;
+      const at = dir === 'backward' || anchor === end ? start : end;
+      if (!drawn || drawn.at !== at || drawn.value !== input.value || !ghost.firstElementChild) {
+        blockCursorDrawn.set(ghost, {at, anchor: at === start ? end : start, value: input.value});
+        ghost.innerHTML = ghostMarkup(input.value, at);
+      }
+      ghostWidth(input, ghost);
+      ghost.scrollTop = input.scrollTop;
+      ghost.scrollLeft = input.scrollLeft;
+      input.parentElement.classList.toggle('on', document.activeElement === input);
+      return ghost;
+    }
+
+    // Growing the textarea through height:auto can reset its scroll position. Bring the
+    // caret back into view after a key, never in response to scrolling the field itself.
+    function keepBlockCaret(input) {
+      const ghost = syncBlockCursor(input);
+      // During a drag the browser scrolls to the moving end of the selection.
+      if (!ghost || input.selectionStart !== input.selectionEnd) return;
+      const cur = ghost.querySelector('.cur');
+      const top = cur.offsetTop, bottom = top + cur.offsetHeight, view = input.clientHeight;
+      if (bottom > input.scrollTop + view) input.scrollTop = bottom - view;
+      else if (top < input.scrollTop) input.scrollTop = top;
+      ghost.scrollTop = input.scrollTop;
+    }
+
+    function watchBlockCursor(input) {
+      if (!input) return;
+      const sync = () => { if (document.activeElement === input) keepBlockCaret(input); };
+      input.addEventListener('selectionchange', sync);
+      input.addEventListener('scroll', () => {
+        const ghost = input.parentElement?.querySelector('.conv-ghost');
+        if (!ghost) return;
+        ghost.scrollTop = input.scrollTop;
+        ghost.scrollLeft = input.scrollLeft;
+      });
+      input.addEventListener('keydown', () => requestAnimationFrame(sync));
+      if (typeof ResizeObserver === 'function') {
+        new ResizeObserver(() => syncBlockCursor(input)).observe(input);
+      }
+    }
+
+    // Some browsers dispatch selection changes on the document instead of the field.
+    document.addEventListener('selectionchange', () => {
+      const input = document.activeElement;
+      if (input?.matches('.conv-field textarea, .qv-input')) keepBlockCaret(input);
+    });
 
     function setComposerFit(on) {
       try { localStorage.setItem(COMPOSER_FIT_KEY, on ? 'on' : 'off'); }
@@ -44525,13 +44593,7 @@ convApplyTint();
     // conversation composer's, per column. A textarea's own caret is a hairline, and this is a box
     // that types into terminals.
     function deskSyncGhost(root) {
-      const input = deskRole(root, 'input'), ghost = deskRole(root, 'ghost');
-      if (!input || !ghost) return;
-      const at = input.selectionStart == null ? input.value.length : input.selectionStart;
-      ghost.innerHTML = ghostMarkup(input.value, at);
-      ghostWidth(input, ghost);
-      ghost.scrollTop = input.scrollTop;
-      input.parentElement.classList.toggle('on', document.activeElement === input);
+      syncBlockCursor(deskRole(root, 'input'));
     }
 
     // The field grows with its text up to a ceiling and then scrolls. autoGrow is shortcuts.js's
@@ -44547,14 +44609,7 @@ convApplyTint();
     // which already marks exactly where the caret is — there is nothing in a textarea that says
     // which pixel row it is on.
     function deskKeepCaret(root) {
-      const input = deskRole(root, 'input'), ghost = deskRole(root, 'ghost');
-      deskSyncGhost(root);
-      const cur = ghost && ghost.querySelector('.cur');
-      if (!input || !cur) return;
-      const top = cur.offsetTop, bottom = top + cur.offsetHeight, view = input.clientHeight;
-      if (bottom > input.scrollTop + view) input.scrollTop = bottom - view;
-      else if (top < input.scrollTop) input.scrollTop = top;
-      ghost.scrollTop = input.scrollTop;
+      keepBlockCaret(deskRole(root, 'input'));
     }
 
     // --- the instructions ---
@@ -44813,14 +44868,10 @@ convApplyTint();
           deskSyncComposer(i);
         }
       });
-      ['keyup', 'click', 'select', 'focus', 'blur', 'scroll'].forEach(ev =>
+      watchBlockCursor(input);
+      ['keyup', 'click', 'select', 'focus', 'blur'].forEach(ev =>
         input.addEventListener(ev, () => deskSyncGhost(root)));
       input.addEventListener('keydown', e => {
-        // The caret is drawn on the ghost, and where it lands is only known after the browser has
-        // moved it — so every key is followed up on the next frame. keyup alone was not enough: a
-        // held arrow repeats keydown and fires keyup once, at the end, which left the block cursor
-        // sitting where the key was first pressed while the real caret ran off.
-        requestAnimationFrame(() => deskKeepCaret(root));
         const col = Number(root.closest('[data-col]').dataset.col);
         // pairs_pure's rule, which is the phone's: ⌘/Ctrl+Enter always sends, Shift+Enter always
         // writes a newline, and over a shell a bare Enter runs the line unless the reader turned
@@ -46836,11 +46887,9 @@ convApplyTint();
       document.getElementById('qvSmaller').addEventListener('click', () => { qvSetSize(qvPrefs().size - 1); input.focus(); });
       document.getElementById('qvBigger').addEventListener('click', () => { qvSetSize(qvPrefs().size + 1); input.focus(); });
       qvRenderSize();
-      // The block cursor follows the caret on every event that moves it, and a frame after each
-      // key, once the browser has moved it (desktop_composer.js says why keyup alone is not enough).
-      ['input', 'keyup', 'click', 'select', 'focus', 'blur', 'scroll'].forEach(ev =>
+      watchBlockCursor(input);
+      ['input', 'keyup', 'click', 'select', 'focus', 'blur'].forEach(ev =>
         input.addEventListener(ev, qvSyncCaret));
-      input.addEventListener('keydown', () => requestAnimationFrame(qvSyncCaret));
       document.getElementById('qvInput').addEventListener('keydown', e => {
         if (enterAction(e, {enterSends: false, shell: false}) !== 'send') return;
         e.preventDefault();

@@ -41,7 +41,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-31 22:32 e8d5b87f">
+  <meta name="app-built" content="2026-12-31 22:42 d9f354b7">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -6389,11 +6389,25 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
        the field is not focused: where the next character lands is worth knowing before tapping in,
        and a caret that vanishes with focus is the thing a phone keyboard hides anyway. */
     .conv-ghost .cur {
-      display: inline-block;
-      min-width: 0.6em;
       border-radius: 1px;
       background: var(--dock-cursor, var(--text));
       opacity: 0.4;
+    }
+
+    .conv-ghost .cur:empty {
+      display: inline-block;
+      width: 0;
+      height: 1.4em;
+      vertical-align: bottom;
+      position: relative;
+    }
+    .conv-ghost .cur:empty::after {
+      content: '';
+      position: absolute;
+      inset: 0 auto 0 0;
+      width: 0.6em;
+      background: inherit;
+      border-radius: inherit;
     }
 
     .conv-field.on .conv-ghost .cur {
@@ -20157,26 +20171,80 @@ mark.cmd-pf-hit.on { background: color-mix(in srgb, var(--term-str) 60%, transpa
       }
     }
 
-    // The ghost's markup for a field with its caret at `at`: the text, with the character at the
-    // caret inside the block. Never a newline in the block: a newline inside an inline-block ends
-    // no line, so every line under the caret rose by one, the ghost came up short of the field,
-    // and a field scrolled down drew the block a line above where the caret was. Likewise a
-    // trailing newline is a line the textarea draws and a div does not; a space holds it open.
+    // A character inside an inline-block can break a word in two. Keep it inline, and
+    // give an empty block at a newline or the end no advance of its own.
     function ghostMarkup(value, at) {
-      const ch = value.charAt(at);
-      const inBlock = ch && ch !== '\n' ? ch : ' ';
-      const rest = value.slice(at + (inBlock === ch ? 1 : 0));
-      return escapeHtml(value.slice(0, at)) + `<span class="cur">${escapeHtml(inBlock)}</span>` +
+      const ch = at < value.length && value[at] !== '\n' ? String.fromCodePoint(value.codePointAt(at)) : '';
+      const rest = value.slice(at + ch.length);
+      return escapeHtml(value.slice(0, at)) + `<span class="cur">${escapeHtml(ch)}</span>` +
         escapeHtml(rest) + (rest.endsWith('\n') ? ' ' : '');
     }
 
-    // The ghost's width, the field's text width. A field that scrolls with a scrollbar that takes
-    // room (a Mac with a mouse, Windows, Linux) wraps its text narrower than the ghost behind it,
-    // and from the first line that wraps differently the block sits on the wrong character.
+    // Only a scrollbar that takes space needs an explicit width. A resize can change
+    // the text width even when neither the value nor the selection has moved.
     function ghostWidth(input, ghost) {
       const w = input.offsetWidth > input.clientWidth ? input.clientWidth + 'px' : '';
       if (ghost.style.width !== w) ghost.style.width = w;
     }
+
+    // Several events describe the same keystroke. Rebuilding the whole paragraph on
+    // each one, or on every scroll, lays out the thread again.
+    const blockCursorDrawn = new WeakMap();
+
+    function syncBlockCursor(input) {
+      const ghost = input?.parentElement?.querySelector('.conv-ghost');
+      if (!ghost) return;
+      const drawn = blockCursorDrawn.get(ghost);
+      const {selectionStart: start, selectionEnd: end, selectionDirection: dir} = input;
+      // On macOS a drag can report 'none' in both directions. The stationary end
+      // is the anchor, including when the drag crosses it and changes direction.
+      const anchor = dir === 'none' && drawn?.anchor === end ? end : start;
+      const at = dir === 'backward' || anchor === end ? start : end;
+      if (!drawn || drawn.at !== at || drawn.value !== input.value || !ghost.firstElementChild) {
+        blockCursorDrawn.set(ghost, {at, anchor: at === start ? end : start, value: input.value});
+        ghost.innerHTML = ghostMarkup(input.value, at);
+      }
+      ghostWidth(input, ghost);
+      ghost.scrollTop = input.scrollTop;
+      ghost.scrollLeft = input.scrollLeft;
+      input.parentElement.classList.toggle('on', document.activeElement === input);
+      return ghost;
+    }
+
+    // Growing the textarea through height:auto can reset its scroll position. Bring the
+    // caret back into view after a key, never in response to scrolling the field itself.
+    function keepBlockCaret(input) {
+      const ghost = syncBlockCursor(input);
+      // During a drag the browser scrolls to the moving end of the selection.
+      if (!ghost || input.selectionStart !== input.selectionEnd) return;
+      const cur = ghost.querySelector('.cur');
+      const top = cur.offsetTop, bottom = top + cur.offsetHeight, view = input.clientHeight;
+      if (bottom > input.scrollTop + view) input.scrollTop = bottom - view;
+      else if (top < input.scrollTop) input.scrollTop = top;
+      ghost.scrollTop = input.scrollTop;
+    }
+
+    function watchBlockCursor(input) {
+      if (!input) return;
+      const sync = () => { if (document.activeElement === input) keepBlockCaret(input); };
+      input.addEventListener('selectionchange', sync);
+      input.addEventListener('scroll', () => {
+        const ghost = input.parentElement?.querySelector('.conv-ghost');
+        if (!ghost) return;
+        ghost.scrollTop = input.scrollTop;
+        ghost.scrollLeft = input.scrollLeft;
+      });
+      input.addEventListener('keydown', () => requestAnimationFrame(sync));
+      if (typeof ResizeObserver === 'function') {
+        new ResizeObserver(() => syncBlockCursor(input)).observe(input);
+      }
+    }
+
+    // Some browsers dispatch selection changes on the document instead of the field.
+    document.addEventListener('selectionchange', () => {
+      const input = document.activeElement;
+      if (input?.matches('.conv-field textarea, .qv-input')) keepBlockCaret(input);
+    });
 
     function setComposerFit(on) {
       try { localStorage.setItem(COMPOSER_FIT_KEY, on ? 'on' : 'off'); }
@@ -49222,87 +49290,6 @@ function nlmSourceDelete(source) {
       if (!box || !box.offsetParent) return;
       if (box.scrollTop + box.clientHeight < box.scrollHeight - 24) return;
       requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
-    }
-
-    // What each ghost was last drawn showing. Held off the DOM: an attribute write is a mutation.
-    const blockCursorDrawn = new WeakMap();
-
-    // The block cursor. A textarea's own caret is a hairline that disappears with focus, and this
-    // is a box that types into terminals — so the caret is painted instead, on a ghost copy of the
-    // text sitting exactly under the field. The character at the caret goes inside the block, and a
-    // caret at the end of the text gets a space to sit on, so the block has a width either way.
-    //
-    // Any composer with a `.conv-ghost` under its field gets it. All three of them share the rule
-    // that turns the platform's caret off, so a field without a ghost had no cursor at all. The
-    // ghost is found under the field rather than named, so a composer opts in with markup alone.
-    function syncBlockCursor(input) {
-      const ghost = input && input.parentElement
-        && input.parentElement.querySelector('.conv-ghost');
-      if (!input || !ghost) return;
-      const at = input.selectionStart ?? input.value.length;
-      // One keystroke asks for this up to five times — keydown, input, a selectionchange on the
-      // document and another on the field, keyup — and every rewrite of the ghost is a layout of
-      // the whole view, which in a conversation is a thread of hundreds of bubbles. That was the
-      // conversation composer lagging on a phone where the pane's, which has no ghost, did not.
-      // So the ghost is rewritten only when what it shows has changed; the rest is cheap.
-      const drawn = at + ':' + input.value;
-      if (blockCursorDrawn.get(ghost) !== drawn || !ghost.firstElementChild) {
-        blockCursorDrawn.set(ghost, drawn);
-        ghost.innerHTML = ghostMarkup(input.value, at);
-      }
-      ghostWidth(input, ghost);
-      // Follows the field rather than being scrolled on its own: past 40vh the textarea scrolls,
-      // and a ghost that stayed at the top would paint the block on the wrong line.
-      ghost.scrollTop = input.scrollTop;
-      input.parentElement.classList.toggle('on', document.activeElement === input);
-    }
-
-    // The caret, kept on screen inside the field.
-    //
-    // Past its max height the field scrolls itself, and a browser scrolls a textarea to its own
-    // caret on input — but `autoGrow` re-measures by setting the height to `auto` first, and that
-    // reflow puts `scrollTop` back to the top on every keystroke. So writing past the fold left
-    // the caret below the visible band: the line being typed was off screen, and it came back only
-    // by scrolling down by hand to find it.
-    //
-    // Measured off the ghost, which already mirrors the text exactly and already marks the caret —
-    // there is nothing else in a textarea that says which pixel row the caret is on. Only from the
-    // events that move the caret, never from the field's own scroll: scrolling up to reread what
-    // you wrote must not be undone by the thing that follows the caret.
-    function keepBlockCaret(input) {
-      const ghost = input && input.parentElement
-        && input.parentElement.querySelector('.conv-ghost');
-      syncBlockCursor(input);
-      if (!input || !ghost) return;
-      const cur = ghost.querySelector('.cur');
-      if (!cur) return;
-      const top = cur.offsetTop, bottom = top + cur.offsetHeight, view = input.clientHeight;
-      if (bottom > input.scrollTop + view) input.scrollTop = bottom - view;
-      else if (top < input.scrollTop) input.scrollTop = top;
-      ghost.scrollTop = input.scrollTop;
-    }
-
-    // The caret moves for more reasons than a key going down: a held arrow repeats without ever
-    // firing keyup, a drag selects while the mouse moves, and undo, autocorrect and dictation move
-    // it with no key at all. So the block follows the *selection* rather than the events that might
-    // have changed it — one listener, and every one of those cases is covered.
-    //
-    // Bound to the document as well as the field: browsers disagree about which of the two fires
-    // for a textarea, and a caret that lags a held arrow key is exactly the case this is for.
-    function watchBlockCursor(input) {
-      if (!input) return;
-      const sync = () => { if (document.activeElement === input) keepBlockCaret(input); };
-      document.addEventListener('selectionchange', sync);
-      input.addEventListener('selectionchange', sync);
-      // A wheel or a finger scrolls the field without moving the caret, and a ghost left where it
-      // was draws the block over another line. Only mirrored: this must not scroll to the caret.
-      input.addEventListener('scroll', () => {
-        const ghost = input.parentElement && input.parentElement.querySelector('.conv-ghost');
-        if (ghost) ghost.scrollTop = input.scrollTop;
-      });
-      // The fallback, for a browser that fires neither: a key that moves the caret is read after
-      // the browser has moved it, not while it is still where it was.
-      input.addEventListener('keydown', () => requestAnimationFrame(() => keepBlockCaret(input)));
     }
 
     // The three composers on this page, named where they are wired rather than by each of them.
