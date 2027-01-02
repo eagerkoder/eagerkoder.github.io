@@ -41,7 +41,7 @@
        this project's version is written down. Served unbuilt from the relay these keep saying
        "dev", which is what the page then is: the working copy on disk, not a release. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2027-01-01 18:12 0e12591e">
+  <meta name="app-built" content="2027-01-01 18:18 38e5d65a">
   <!-- A file, not the data: URI this used to be. iOS only offers Add to Home Screen for a page
        with a fetchable manifest and a real icon, and only a home-screen web app can receive Web
        Push — so these two lines are load-bearing for Lock Screen notifications, not polish.
@@ -62471,7 +62471,7 @@ function studioCardHtml() {
       .shelf-empty { padding: 16px; font-size: 0.85rem; color: var(--muted); }
       .shelf-d-head { display: flex; align-items: center; gap: 8px; }
       .shelf-d-head .shelf-back { margin: 0; }
-            /* The detail's content drawn as a thread bubble is (conv_thread.js): the pane's monospace
+      /* The detail's content drawn as a thread bubble is (conv_thread.js): the pane's monospace
          face, the agent's colour on the border and the name row, the user's green. Its own class,
          not .conv-msg, which every thread reader counts and scrolls to. */
       .shelf-bubble { --conv-border: color-mix(in srgb, var(--conv-agent, var(--border)) 45%, var(--border));
@@ -62649,7 +62649,7 @@ function studioCardHtml() {
     }
 
     // The room in front of the reader, and its Project: the starting scope.
-    function shelfOpen(room, column) {
+    function shelfOpen(room, column, pick) {
       if (room === undefined) room = typeof convSearchCurrentRoom === 'function' ? convSearchCurrentRoom() : '';
       const dlg = shelfDialog();
       shelf.room = room;
@@ -62660,8 +62660,8 @@ function studioCardHtml() {
       shelf.pid = room ? shelfRoomProject(room) : (typeof pfdPanePid === 'function' ? pfdPanePid() : '');
       shelf.scope = shelf.pid ? 'project' : 'all';
       shelf.confirm = '';
-      shelf.opener = document.activeElement;
-      shelf.pick = null;
+      shelf.opener = pick?.input || document.activeElement;
+      shelf.pick = shelfLive() ? pick || shelfComposer() : null;
       if (!dlg.open) dlg.showModal();
       shelf.open = true;
       dlg.classList.toggle('detail', shelf.detail && shelfNarrow());
@@ -62734,7 +62734,7 @@ function studioCardHtml() {
       if (terms.length && typeof convSearchMark === 'function') convSearchMark(box, terms);
       const note = dlg.querySelector('.csr-note');
       if (!note.dataset.hold) {
-        note.textContent = (shelf.pick ? 'Pick one to refer to: the agent gets a pointer, not a copy. ' : '')
+        note.textContent = (shelf.pick?.explicit ? 'Pick one to refer to: the agent gets a pointer, not a copy. ' : '')
           + (list.length ? `${list.length} item${list.length === 1 ? '' : 's'}`
           + (shelf.q ? ` matching “${shelf.q}”` : '') : '');
       }
@@ -62796,7 +62796,7 @@ function studioCardHtml() {
         + (text.note ? `<span class="shelf-ex conv-body">${escapeHtml(text.note)}</span>` : '')
         + '</span></button>'
         + shelfStarHtml(item)
-        + (shelfCanRefer() ? `<button type="button" class="shelf-act shelf-at" data-act="refer" title="Refer to this in the composer"`
+        + (shelf.pick ? `<button type="button" class="shelf-act shelf-at" data-act="refer" title="Refer to this in the composer"`
           + ` aria-label="Refer to ${escapeHtml(text.title)} in the composer">@</button>` : '')
         + (shelfLive() ? `<button type="button" class="shelf-act" data-act="remove" title="Remove from the Shelf"`
           + ` aria-label="Remove ${escapeHtml(text.title)} from the Shelf">✕</button>` : '') + '</div>';
@@ -62830,8 +62830,8 @@ function studioCardHtml() {
         : '<div class="shelf-d-actions">'
           + shelfStarHtml(item).replace('>☆<', '>☆ Star<').replace('>★<', '>★ Unstar<')
           + (live ? '<button type="button" class="shelf-act" data-act="remove">Remove from Shelf</button>' : '')
-          + `<button type="button" class="shelf-act${shelfCanRefer() ? '' : ' primary'}" data-act="open">Open ${item.kind === 'doc' ? 'document' : item.kind === 'room' ? 'room' : 'in its room'}</button>`
-          + (shelfCanRefer() ? '<button type="button" class="shelf-act primary" data-act="refer"'
+          + `<button type="button" class="shelf-act${shelf.pick ? '' : ' primary'}" data-act="open">Open ${item.kind === 'doc' ? 'document' : item.kind === 'room' ? 'room' : 'in its room'}</button>`
+          + (shelf.pick ? '<button type="button" class="shelf-act primary" data-act="refer"'
             + ' title="Add a reference to the composer: the agent gets a pointer, not a copy">@ Refer to this</button>' : '')
           + '</div>';
       const fields = '<div class="shelf-fields"><label>Why it matters'
@@ -62857,9 +62857,9 @@ function studioCardHtml() {
           ? convLiveCache.get(aid)?.turns.find(t => t.seq === item.t[2]) : null;
         const body = turn?.text || turn?.tail || text.excerpt;
         if (!body) return '<p class="shelf-empty">No copy of this message was kept. Open it in its room.</p>';
-        const user = turn ? shelfUserTurn(turn.kind) : text.who === 'You';
+        const user = turn ? shelfUserTurn(turn.kind) : item.star ? item.star.who === 'user' : item.row?.user;
         return shelfBubbleHtml(user ? 'You' : text.who || turn?.label || 'Agent',
-          user ? 'var(--green)' : shelfColor(aid, turn && turn.agent), turn && turn.at, escapeHtml(body), user);
+          user ? 'var(--green)' : shelfColor(aid, turn?.agent || item.star?.agent), turn?.at || item.star?.at || item.row?.at, escapeHtml(body), user);
       }
       if (item.kind === 'doc') {
         if (typeof cmdDocKey !== 'function' || typeof cmdFiles === 'undefined') return '';
@@ -62968,10 +62968,7 @@ function studioCardHtml() {
     function shelfPick(input, draftKey, at, room, column) {
       if (!input || !draftKey) return;
       const pick = {...sendDraft(input, draftKey), at: at || {start: input.selectionStart, end: input.selectionEnd}};
-      shelfOpen(room, column);
-      shelf.pick = pick;
-      shelf.opener = input;
-      shelfRender();
+      shelfOpen(room, column, {...pick, explicit: true});
     }
 
     function shelfRefTitle(item) {
@@ -62983,25 +62980,23 @@ function studioCardHtml() {
     // The composer in front of the reader when the Shelf was opened without @: the open thread's
     // on the phone, the column's on the desktop. A reference lands at its caret.
     function shelfComposer() {
+      let input, draftKey;
       if (typeof deskComposerRoot === 'function') {
         const root = shelf.column == null ? null : deskComposerRoot(shelf.column);
-        const input = root && root.querySelector('[data-role="input"]');
-        return input && root.dataset.key ? {input, draftKey: root.dataset.key} : null;
+        if (!root || root.hidden || root.dataset.shape === 'terminal') return null;
+        input = root.querySelector('[data-role="input"]');
+        draftKey = root.dataset.key;
+      } else {
+        input = document.getElementById('convInput');
+        draftKey = typeof convViewId !== 'undefined' && convViewId === shelf.room && convViewId;
       }
-      const input = document.getElementById('convInput');
-      const room = typeof convViewId !== 'undefined' ? convViewId : null;
-      return input && room && room === shelf.room && input.offsetParent !== null ? {input, draftKey: room} : null;
+      if (!input || !draftKey || input.offsetParent === null) return null;
+      return {...sendDraft(input, draftKey), at: {start: input.selectionStart, end: input.selectionEnd}};
     }
-
-    function shelfCanRefer() { return !!(shelf.pick || shelfComposer()); }
 
     function shelfRefer(k) {
       const item = shelfFind(k);
-      let pick = shelf.pick;
-      if (!pick) {
-        const c = shelfComposer();
-        if (c) pick = {...sendDraft(c.input, c.draftKey), at: {start: c.input.selectionStart, end: c.input.selectionEnd}};
-      }
+      const pick = shelf.pick;
       if (!item || !pick) return;
       const dlg = document.getElementById('shelfDlg');
       shelf.pick = null;
