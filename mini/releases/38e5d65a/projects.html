@@ -268,7 +268,7 @@
   <meta name="theme-color" content="#1a1b26">
   <!-- Stamped by scripts/build.py, exactly as the other two pages' are. -->
   <meta name="app-version" content="0.6.0">
-  <meta name="app-built" content="2026-12-30 15:29 dcc7d079">
+  <meta name="app-built" content="2027-01-01 18:19 38e5d65a">
   <!-- Settings' background tint, before first paint; src/app_tint.css draws it. -->
   <script>
     try {
@@ -5578,6 +5578,10 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
       // The bubbles starred in each room (conv_search.js). A reference somebody kept, so the phone
       // and the desktop have to show the same ones.
       conv_stars: { key: 'herdr_conv_stars' },
+      // The Shelf (shelf.js): rooms, documents and messages kept on purpose. Received only — the
+      // relay applies each change itself (`shelf_edit`), so this browser never sends the body,
+      // never seeds an empty relay with it, and never marks it dirty.
+      shelf: { key: 'herdr_shelf', relayOwned: true },
     };
 
     // One message per document per burst. Renaming a pair is one edit to the user and several
@@ -5859,6 +5863,7 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
 
     function stateSyncOpen(socket = ws) {
       stateBindUnload();
+      stateStarsSettled(false);
       // Anything the previous socket accepted but never acknowledged, retried here — the one place
       // that runs for every way a socket can be replaced. A socket that closed came through
       // stateSyncClose; a socket replaced while still open (a manual reconnect) produces a close
@@ -5896,6 +5901,7 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
       // events are asynchronous, and `connect()` replaces the global before A's close arrives.
       if (socket && socket !== stateSocket) return;
       stateMode = 'idle';
+      stateStarsSettled(false);
       for (const name in stateTimers) { clearTimeout(stateTimers[name]); delete stateTimers[name]; }
       // `send()` accepting a frame is not an ack: the socket may close after the browser handed it
       // off but before the relay replied. Those documents stay in flight — deliberately not
@@ -5906,7 +5912,7 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
 
     // Called by the four save paths. Records the intent; the send happens after the burst.
     function stateSyncMark(name) {
-      if (!STATE_DOCS[name]) return;
+      if (!STATE_DOCS[name] || STATE_DOCS[name].relayOwned) return;
       stateDirty.add(name);
       clearTimeout(stateTimers[name]);
       stateTimers[name] = setTimeout(() => { delete stateTimers[name]; stateSyncFlush(name); },
@@ -5991,7 +5997,7 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
         // it without a copy is not part of the deal — one slot, last overwrite only, written here
         // and never read back by this app, so a first connect that discards a browser's pairs is
         // recoverable by hand.
-        if (had && had !== stateRelayHad[name]) localStorage.setItem(key + '_local', had);
+        if (had && had !== stateRelayHad[name] && !STATE_DOCS[name].relayOwned) localStorage.setItem(key + '_local', had);
         if (body === null) localStorage.removeItem(key); else localStorage.setItem(key, body);
       } catch (e) { return false; }
       stateRelayHad[name] = body;
@@ -6011,7 +6017,8 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
       conversations: ['renderConversations', 'renderConvBar', 'renderConvView'],
       conv_view:     ['renderConvBar', 'renderConvView'],
       conv_hidden:   ['renderConvManage', 'renderConvView'],
-      conv_stars:    ['renderConvView', 'convSearchRefresh'],
+      conv_stars:    ['renderConvView', 'convSearchRefresh', 'shelfRefresh'],
+      shelf:         ['shelfRefresh'],
       launcher:      ['renderLauncher'],
       // render: a stock harness's colour is on every badge of that harness, not only the launcher's.
       agent_configs: ['renderAgentConfigs', 'render'],
@@ -6064,6 +6071,15 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
         if (rev > 0 && body != null && body === stateRead(name)) {
           stateRelayHad[name] = body;
           stateRelayHadRev[name] = rev;
+        }
+        if (STATE_DOCS[name].relayOwned) {
+          // Whatever the relay holds, always; nothing of this browser's is ever offered back.
+          const unchanged = stateRead(name) === body;
+          stateAdopt(name, body);
+          // A sibling tab can already have written the same bytes into shared storage.
+          if (unchanged || stateUnwritable.has(name)) stateSyncRerender(name);
+          stateDirty.delete(name);
+          continue;
         }
         if (first) {
           const local = stateRead(name);
@@ -6145,6 +6161,27 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
       }
     }
 
+    // A Shelf removal spans two documents. A queued local write isn't permission to erase
+    // the kept row. Wait through an earlier star write as well, or fail closed on conflict.
+    const stateStarWaits = new Set();
+    function stateStarsSettled(ok) {
+      for (const finish of stateStarWaits) finish(ok);
+    }
+
+    function stateSyncStars(timeout) {
+      stateSyncFlush('conv_stars');
+      if (!stateInFlight.has('conv_stars')) return Promise.resolve(false);
+      return new Promise(resolve => {
+        const finish = ok => {
+          clearTimeout(timer);
+          stateStarWaits.delete(finish);
+          resolve(ok);
+        };
+        const timer = setTimeout(() => finish(false), timeout);
+        stateStarWaits.add(finish);
+      });
+    }
+
     function stateSyncAck(msg) {
       const name = msg && msg.name;
       if (!STATE_DOCS[name]) return;
@@ -6158,12 +6195,14 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
       }
       delete stateSent[name];
       if (stateDirty.has(name)) stateSyncFlush(name);
+      if (name === 'conv_stars' && !stateInFlight.has(name)) stateStarsSettled(!stateDirty.has(name));
     }
 
     // Someone else wrote first. Existing backend rows win; only locally-created, unacknowledged
     // conversations are rebased onto the returned document.
     function stateSyncConflict(msg) {
       const name = msg && msg.name;
+      if (name === 'conv_stars') stateStarsSettled(false);
       if (!STATE_DOCS[name]) return;
       const remote = msg.body == null ? null : msg.body;
       // Only a document with an outbox has anything to carry across. For the others this is the
@@ -6247,7 +6286,12 @@ button.conv-role:hover { background: color-mix(in srgb, var(--blue) 12%, transpa
       return false;
     }
 
+    // Whether the relay on this socket keeps `name` at all: an older relay leaves a document it has
+    // never heard of out of its answer (the Shelf's feature test).
+    function stateSyncKnows(name) { return stateMode === 'live' && name in stateRev; }
+
     window.stateSyncOpen = stateSyncOpen;
+    window.stateSyncKnows = stateSyncKnows;
     window.stateSyncClose = stateSyncClose;
     window.stateSyncMark = stateSyncMark;
     window.stateSyncReceive = stateSyncReceive;
@@ -12215,15 +12259,19 @@ function convWebModeOf(conv) {
     // The session moves with the address even once it has ended: the ended one is what keeps the
     // session bar up at the new address, and relayToken() never offers it.
     function moveRelayTo(url, toast) {
-      let session = null;
-      try { session = JSON.parse(localStorage.getItem('herdr_relay_session') || 'null'); } catch (e) { /* none */ }
-      if (session && session.url === wsBase && localStorage.getItem('herdr_relay_url') === wsBase)
-        localStorage.setItem('herdr_relay_session', JSON.stringify({...session, url}));
+      if (!wsBase || localStorage.getItem('herdr_relay_url') !== wsBase) return false;
+      const session = passkeySession(true);
+      if (session && session.url === wsBase) {
+        const moved = session.exp * 1000 > Date.now() ? {...session, url} : {url, exp: session.exp};
+        localStorage.setItem('herdr_relay_session', JSON.stringify(moved));
+      }
+      if (typeof beaconMoved === 'function') beaconMoved(wsBase, url);
       localStorage.setItem('herdr_relay_url', url);
       const box = document.getElementById('relayUrl');
       if (box) box.value = url;
       showToast(toast, 'ok');
       connect();
+      return true;
     }
 
     // The provider whose address in any of `maps` this page is reaching the relay through, or '' for a LAN,
@@ -12354,10 +12402,10 @@ function convWebModeOf(conv) {
     }
 
     // The session net.js is using, when it is a passkey's: {url, token, exp}, or null.
-    function passkeySession() {
+    function passkeySession(includeEnded = false) {
       try {
         const s = JSON.parse(localStorage.getItem('herdr_relay_session') || 'null');
-        return s && s.exp * 1000 > Date.now() ? s : null;
+        return s && (includeEnded || s.exp * 1000 > Date.now()) ? s : null;
       } catch (e) { return null; }
     }
 
@@ -12493,7 +12541,7 @@ function convWebModeOf(conv) {
           if (ws === socket && !wsOutdated) connect();
         }, lived && !document.hidden ? 0 : 3000);
         // Never reached the address this page holds: the tunnel may have moved while it was away.
-        if (!opened && typeof beaconFind === 'function') beaconFind();
+        if (!opened && typeof beaconFind === 'function') beaconFind(false, url);
       };
       socket.onerror = () => { if (ws === socket) setStatus('disconnected'); };
       socket.onmessage = (e) => {
@@ -12561,6 +12609,8 @@ function convWebModeOf(conv) {
       else if (msg.type === 'activity') { if (typeof convActivityReceive === 'function') convActivityReceive(msg); }
       else if (msg.type === 'state') { stateSyncReceive(msg); }
       else if (msg.type === 'state_ack') { stateSyncAck(msg); }
+      else if (msg.type === 'shelf_ack') { if (typeof shelfAck === 'function') shelfAck(msg); }
+      else if (msg.type === 'shelf_refs') { if (typeof shelfRefsArrived === 'function') shelfRefsArrived(msg); }
       else if (msg.type === 'state_conflict') { stateSyncConflict(msg); }
       else if (msg.type === 'conv_log') {
         // A room search's answer is a filtered window, and conv_live would read it as rows the
@@ -12921,6 +12971,7 @@ function convWebModeOf(conv) {
       else if (msg.type === 'tunnel') {
         followTunnel(msg);
         if (typeof machRender === 'function') machRender();
+        if (typeof pkBeaconAuto === 'function') pkBeaconAuto();
       }
       else if (msg.type === 'tunnel_live') {
         window.TUNNEL_LIVE = msg.live || null;
@@ -13339,7 +13390,10 @@ function convWebModeOf(conv) {
     const credentials = inHash ? h : q;
     const urlRelay = credentials.get('relay');
     const validRelay = urlRelay && /^wss?:\/\/[^\s]+$/i.test(urlRelay);
-    if (validRelay) localStorage.setItem('herdr_relay_url', urlRelay);
+    if (validRelay) {
+      if (urlRelay !== localStorage.getItem('herdr_relay_url')) localStorage.removeItem('herdr_relay_token');
+      localStorage.setItem('herdr_relay_url', urlRelay);
+    }
     const urlToken = credentials.get('token');
     if (urlToken) localStorage.setItem('herdr_relay_token', urlToken);
     // A passkey invite (passkey.js): one device, once, so it lives in this tab alone.
@@ -13535,6 +13589,81 @@ function convWebModeOf(conv) {
         set(size + 'px');
       }
     }
+
+    // A character inside an inline-block can break a word in two. Keep it inline, and
+    // give an empty block at a newline or the end no advance of its own.
+    function ghostMarkup(value, at) {
+      const ch = at < value.length && value[at] !== '\n' ? String.fromCodePoint(value.codePointAt(at)) : '';
+      const rest = value.slice(at + ch.length);
+      return escapeHtml(value.slice(0, at)) + `<span class="cur">${escapeHtml(ch)}</span>` +
+        escapeHtml(rest) + (rest.endsWith('\n') ? ' ' : '');
+    }
+
+    // Only a scrollbar that takes space needs an explicit width. A resize can change
+    // the text width even when neither the value nor the selection has moved.
+    function ghostWidth(input, ghost) {
+      const w = input.offsetWidth > input.clientWidth ? input.clientWidth + 'px' : '';
+      if (ghost.style.width !== w) ghost.style.width = w;
+    }
+
+    // Several events describe the same keystroke. Rebuilding the whole paragraph on
+    // each one, or on every scroll, lays out the thread again.
+    const blockCursorDrawn = new WeakMap();
+
+    function syncBlockCursor(input) {
+      const ghost = input?.parentElement?.querySelector('.conv-ghost');
+      if (!ghost) return;
+      const drawn = blockCursorDrawn.get(ghost);
+      const {selectionStart: start, selectionEnd: end, selectionDirection: dir} = input;
+      // On macOS a drag can report 'none' in both directions. The stationary end
+      // is the anchor, including when the drag crosses it and changes direction.
+      const anchor = dir === 'none' && drawn?.anchor === end ? end : start;
+      const at = dir === 'backward' || anchor === end ? start : end;
+      if (!drawn || drawn.at !== at || drawn.value !== input.value || !ghost.firstElementChild) {
+        blockCursorDrawn.set(ghost, {at, anchor: at === start ? end : start, value: input.value});
+        ghost.innerHTML = ghostMarkup(input.value, at);
+      }
+      ghostWidth(input, ghost);
+      ghost.scrollTop = input.scrollTop;
+      ghost.scrollLeft = input.scrollLeft;
+      input.parentElement.classList.toggle('on', document.activeElement === input);
+      return ghost;
+    }
+
+    // Growing the textarea through height:auto can reset its scroll position. Bring the
+    // caret back into view after a key, never in response to scrolling the field itself.
+    function keepBlockCaret(input) {
+      const ghost = syncBlockCursor(input);
+      // During a drag the browser scrolls to the moving end of the selection.
+      if (!ghost || input.selectionStart !== input.selectionEnd) return;
+      const cur = ghost.querySelector('.cur');
+      const top = cur.offsetTop, bottom = top + cur.offsetHeight, view = input.clientHeight;
+      if (bottom > input.scrollTop + view) input.scrollTop = bottom - view;
+      else if (top < input.scrollTop) input.scrollTop = top;
+      ghost.scrollTop = input.scrollTop;
+    }
+
+    function watchBlockCursor(input) {
+      if (!input) return;
+      const sync = () => { if (document.activeElement === input) keepBlockCaret(input); };
+      input.addEventListener('selectionchange', sync);
+      input.addEventListener('scroll', () => {
+        const ghost = input.parentElement?.querySelector('.conv-ghost');
+        if (!ghost) return;
+        ghost.scrollTop = input.scrollTop;
+        ghost.scrollLeft = input.scrollLeft;
+      });
+      input.addEventListener('keydown', () => requestAnimationFrame(sync));
+      if (typeof ResizeObserver === 'function') {
+        new ResizeObserver(() => syncBlockCursor(input)).observe(input);
+      }
+    }
+
+    // Some browsers dispatch selection changes on the document instead of the field.
+    document.addEventListener('selectionchange', () => {
+      const input = document.activeElement;
+      if (input?.matches('.conv-field textarea, .qv-input')) keepBlockCaret(input);
+    });
 
     function setComposerFit(on) {
       try { localStorage.setItem(COMPOSER_FIT_KEY, on ? 'on' : 'off'); }
